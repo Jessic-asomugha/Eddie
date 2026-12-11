@@ -1,0 +1,6 @@
+{
+  "name": "Eddie — Personal Job-Seeking Agent",
+  "description": "Eddie reads your master profile and work preferences, finds fitting roles, and tailors CVs and cover letters for your review.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

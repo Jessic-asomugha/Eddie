@@ -1,0 +1,528 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Pencil,
+  Send,
+  Loader2,
+  ArrowLeft,
+  AlertCircle,
+  Sparkles,
+} from 'lucide-react';
+import { JobApplication, WorkPreferences } from '../types/eddie';
+
+interface ApplicationsViewProps {
+  applications: JobApplication[];
+  selectedId: string | null;
+  onSelectId: (id: string) => void;
+  onUpdateApplication: (updated: JobApplication) => void;
+  onApproveAndSend: (app: JobApplication) => Promise<void>;
+  preferences: WorkPreferences;
+  sentCount: number;
+  onGoToPreferences: () => void;
+}
+
+type FilterTab = 'all' | 'ready_for_review' | 'sent';
+type DocTab = 'cv' | 'cover-letter';
+
+export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
+  applications,
+  selectedId,
+  onSelectId,
+  onUpdateApplication,
+  onApproveAndSend,
+  preferences,
+  sentCount,
+  onGoToPreferences,
+}) => {
+  const [filter, setFilter] = useState<FilterTab>('all');
+  const [docTab, setDocTab] = useState<DocTab>('cv');
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+
+  const filteredApps = applications.filter((app) =>
+    filter === 'all' ? true : app.status === filter
+  );
+
+  const selectedApp =
+    filteredApps.find((a) => a.id === selectedId) ?? filteredApps[0] ?? null;
+
+  useEffect(() => {
+    setIsEditing(false);
+  }, [selectedApp?.id]);
+
+  const limitReached = sentCount >= preferences.applicationLimit.count;
+  const periodLabel = preferences.applicationLimit.period === 'day' ? 'today' : 'this hour';
+
+  const handleSendClick = async () => {
+    if (!selectedApp || limitReached || selectedApp.status === 'sent') return;
+    setIsSending(true);
+    try {
+      await onApproveAndSend(selectedApp);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const readyCount = applications.filter((a) => a.status === 'ready_for_review').length;
+  const sentTotal = applications.filter((a) => a.status === 'sent').length;
+
+  return (
+    <div className="max-w-[1220px] mx-auto px-4 sm:px-8 py-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Left Feed Column */}
+        <section
+          aria-label="Job applications feed"
+          className={`lg:col-span-5 ${
+            mobileDetailOpen ? 'hidden lg:block' : 'block'
+          }`}
+        >
+          {/* Segmented Filter Bar */}
+          <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#E4E0D5] dark:border-[#243030]">
+            <div
+              role="tablist"
+              aria-label="Filter applications"
+              className="inline-flex p-1 rounded-xl bg-[#EFECE3] dark:bg-[#161F1F]"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: applications.length },
+                  { id: 'ready_for_review', label: 'Ready for review', count: readyCount },
+                  { id: 'sent', label: 'Sent', count: sentTotal },
+                ] as const
+              ).map((tab) => {
+                const active = filter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFilter(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-[#243232] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                        : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="font-mono tabular-nums text-[11px] opacity-75">
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Job List */}
+          {filteredApps.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <p className="text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2]">
+                No applications in this view yet
+              </p>
+              <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
+                Switch filter tabs or ask Eddie to search your preferred sources.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
+              {filteredApps.map((app) => {
+                const isSelected = selectedApp?.id === app.id;
+                const isSent = app.status === 'sent';
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectId(app.id);
+                      setMobileDetailOpen(true);
+                    }}
+                    className={`w-full text-left py-4 px-3.5 -mx-1 rounded-xl transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#EFECE3] dark:bg-[#192424]'
+                        : 'hover:bg-[#F3F1EA] dark:hover:bg-[#151D1D]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2] leading-snug">
+                          {app.roleTitle}
+                        </h3>
+                        <p className="text-xs text-[#4B5858] dark:text-[#A8B6B6] mt-0.5">
+                          {app.company}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                          app.fitLevel === 'Strong fit'
+                            ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
+                            : 'text-[#C46D28] dark:text-[#E3944E]'
+                        }`}
+                      >
+                        {app.fitLevel}
+                      </span>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#617070] dark:text-[#8E9E9E]">
+                      <span>
+                        {app.location} · {app.source} · {app.foundAt}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${
+                          isSent
+                            ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
+                            : 'text-[#C46D28] dark:text-[#E3944E]'
+                        }`}
+                      >
+                        {isSent ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Sent</span>
+                          </>
+                        ) : (
+                          <>
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Ready for review</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Right Detail & Tailored Documents Studio */}
+        <section
+          aria-label="Tailored application documents"
+          className={`lg:col-span-7 ${
+            mobileDetailOpen ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {selectedApp ? (
+            <div className="rounded-2xl bg-white dark:bg-[#151E1E] border border-[#E4E0D5] dark:border-[#243030] p-5 sm:p-8 space-y-6">
+              {/* Mobile back button */}
+              <button
+                type="button"
+                onClick={() => setMobileDetailOpen(false)}
+                className="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to applications</span>
+              </button>
+
+              {/* Header */}
+              <div className="pb-5 border-b border-[#E8E4D9] dark:border-[#253232] space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#617070] dark:text-[#91A0A0]">
+                      <span
+                        className={`font-semibold ${
+                          selectedApp.fitLevel === 'Strong fit'
+                            ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
+                            : 'text-[#C46D28] dark:text-[#E3944E]'
+                        }`}
+                      >
+                        {selectedApp.fitLevel}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selectedApp.source}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selectedApp.location}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{selectedApp.compensation}</span>
+                    </div>
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+                      {selectedApp.roleTitle}
+                    </h2>
+                    <p className="text-sm font-medium text-[#4B5858] dark:text-[#AEBCBC]">
+                      {selectedApp.company}
+                    </p>
+                  </div>
+
+                  {/* Primary Action Buttons */}
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {selectedApp.status === 'ready_for_review' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setIsEditing((v) => !v)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{isEditing ? 'Done editing' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSendClick}
+                          disabled={isSending || limitReached}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {isSending ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
+                              <span>Sending…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Send className="w-3.5 h-3.5" />
+                              <span>Approve & Send</span>
+                            </>
+                          )}
+                        </button>
+                      </>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B]/10 dark:bg-[#1B7F7A]/20 text-[#0F5C5B] dark:text-[#4AD2C5] whitespace-nowrap">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{selectedApp.sentAt || 'Sent'}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Limit reached notice */}
+                {selectedApp.status === 'ready_for_review' && limitReached && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#C46D28]/10 dark:bg-[#E3944E]/15 px-3.5 py-2.5 text-xs text-[#914E19] dark:text-[#F0B47C]">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>
+                        You reached your limit of {preferences.applicationLimit.count}{' '}
+                        applications {periodLabel}.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onGoToPreferences}
+                      className="font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Adjust limit
+                    </button>
+                  </div>
+                )}
+
+                {/* Why Eddie picked this + what he emphasized */}
+                <div className="rounded-xl bg-[#F7F5EE] dark:bg-[#192323] p-4 space-y-2.5 text-xs">
+                  <p className="text-[#384444] dark:text-[#CBD6D6] leading-relaxed">
+                    <span className="font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]">
+                      Why it fits:{' '}
+                    </span>
+                    {selectedApp.fitReason}
+                  </p>
+                  <div className="pt-2 border-t border-[#E6E2D6] dark:border-[#263434] flex flex-wrap items-start gap-x-4 gap-y-1 text-[#5E6D6D] dark:text-[#91A0A0]">
+                    <span className="inline-flex items-center gap-1 font-medium text-[#1C2424] dark:text-[#DCE6E6]">
+                      <Sparkles className="w-3 h-3 text-[#22D3EE]" />
+                      Profile emphasis:
+                    </span>
+                    {selectedApp.emphasizedFromProfile.map((point, idx) => (
+                      <span key={idx}>· {point}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Document Switcher */}
+              <div className="flex items-center justify-between gap-4">
+                <div
+                  role="tablist"
+                  aria-label="Tailored documents"
+                  className="inline-flex p-1 rounded-xl bg-[#EFECE3] dark:bg-[#1B2525]"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={docTab === 'cv'}
+                    onClick={() => setDocTab('cv')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      docTab === 'cv'
+                        ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                        : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                    }`}
+                  >
+                    Tailored CV
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={docTab === 'cover-letter'}
+                    onClick={() => setDocTab('cover-letter')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      docTab === 'cover-letter'
+                        ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                        : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                    }`}
+                  >
+                    Cover Letter
+                  </button>
+                </div>
+
+                <span className="text-[11px] text-[#6E7C7C] dark:text-[#869797]">
+                  Grounded in your Master Profile
+                </span>
+              </div>
+
+              {/* Document Body */}
+              {docTab === 'cv' ? (
+                <div className="space-y-6 pt-1">
+                  {/* Tailored Summary */}
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                      Summary
+                    </h3>
+                    {isEditing ? (
+                      <textarea
+                        rows={3}
+                        value={selectedApp.tailoredCv.summary}
+                        onChange={(e) =>
+                          onUpdateApplication({
+                            ...selectedApp,
+                            tailoredCv: {
+                              ...selectedApp.tailoredCv,
+                              summary: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3.5 py-2.5 text-sm leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                      />
+                    ) : (
+                      <p className="text-sm leading-relaxed text-[#2B3636] dark:text-[#D5DFDF]">
+                        {selectedApp.tailoredCv.summary}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Prioritized Skills */}
+                  <div className="space-y-2 pt-4 border-t border-[#ECE8DD] dark:border-[#222E2E]">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                      Ordered skills
+                    </h3>
+                    {isEditing ? (
+                      <input
+                        type="text"
+                        value={selectedApp.tailoredCv.skillsOrder.join(', ')}
+                        onChange={(e) =>
+                          onUpdateApplication({
+                            ...selectedApp,
+                            tailoredCv: {
+                              ...selectedApp.tailoredCv,
+                              skillsOrder: e.target.value
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            },
+                          })
+                        }
+                        className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3.5 py-2 text-xs text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                      />
+                    ) : (
+                      <p className="text-xs sm:text-sm text-[#384444] dark:text-[#C5D2D2] leading-relaxed">
+                        {selectedApp.tailoredCv.skillsOrder.join(' · ')}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Sections */}
+                  {selectedApp.tailoredCv.sections.map((section, secIdx) => (
+                    <div
+                      key={section.heading}
+                      className="space-y-4 pt-4 border-t border-[#ECE8DD] dark:border-[#222E2E]"
+                    >
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                        {section.heading}
+                      </h3>
+
+                      <div className="space-y-4">
+                        {section.items.map((item, itemIdx) => (
+                          <div key={itemIdx} className="space-y-1.5">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <p className="text-sm font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+                                {item.title}
+                              </p>
+                              {item.subtitle && (
+                                <span className="text-xs text-[#617070] dark:text-[#8E9E9E]">
+                                  {item.subtitle}
+                                </span>
+                              )}
+                            </div>
+
+                            {isEditing && item.bullets.length > 0 ? (
+                              <textarea
+                                rows={Math.max(2, item.bullets.length)}
+                                value={item.bullets.join('\n')}
+                                onChange={(e) => {
+                                  const nextSections =
+                                    selectedApp.tailoredCv.sections.map((s, sI) =>
+                                      sI !== secIdx
+                                        ? s
+                                        : {
+                                            ...s,
+                                            items: s.items.map((it, iI) =>
+                                              iI !== itemIdx
+                                                ? it
+                                                : {
+                                                    ...it,
+                                                    bullets: e.target.value.split('\n'),
+                                                  }
+                                            ),
+                                          }
+                                    );
+                                  onUpdateApplication({
+                                    ...selectedApp,
+                                    tailoredCv: {
+                                      ...selectedApp.tailoredCv,
+                                      sections: nextSections,
+                                    },
+                                  });
+                                }}
+                                className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3 py-2 text-xs leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                              />
+                            ) : (
+                              item.bullets.length > 0 && (
+                                <ul className="space-y-1 text-xs sm:text-sm text-[#384444] dark:text-[#C5D2D2] leading-relaxed list-disc pl-4">
+                                  {item.bullets.map((b, bIdx) => (
+                                    <li key={bIdx}>{b}</li>
+                                  ))}
+                                </ul>
+                              )
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="pt-1">
+                  {isEditing ? (
+                    <textarea
+                      rows={13}
+                      value={selectedApp.coverLetter}
+                      onChange={(e) =>
+                        onUpdateApplication({
+                          ...selectedApp,
+                          coverLetter: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-4 py-3 text-sm leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                    />
+                  ) : (
+                    <div className="whitespace-pre-line text-sm leading-relaxed text-[#2B3636] dark:text-[#D5DFDF] max-w-[65ch]">
+                      {selectedApp.coverLetter}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-[#D4CFC2] dark:border-[#2D3C3C] p-12 text-center text-sm text-[#617070] dark:text-[#91A0A0]">
+              Select an application on the left to inspect its tailored CV and cover letter.
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};
