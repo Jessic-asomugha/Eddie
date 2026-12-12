@@ -1,23 +1,29 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, X } from 'lucide-react';
-import {
-  INITIAL_APPLICATIONS,
-  INITIAL_SECOND_LOOK_JOBS,
-} from './data/mockJobs';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import {
   INITIAL_MASTER_PROFILE,
   INITIAL_WORK_PREFERENCES,
 } from './data/mockProfile';
 import {
-  runJobSearch,
   submitApplication,
-  tailorSecondLookJob,
 } from './services/eddieService';
 import {
+  BackendApiError,
+  loadWorkspace,
+  loadJobFeed,
+  saveWorkspace,
+  searchJobs,
+  scoreJobs,
+  Workspace,
+} from './services/backendApi';
+import {
   JobApplication,
+  JobFeedResponse,
+  JobSearchResult,
   MasterProfile,
   ScreenId,
   SecondLookJob,
+  ScoredJob,
   WorkPreferences,
 } from './types/eddie';
 import { Sidebar } from './components/Sidebar';
@@ -26,11 +32,72 @@ import { MasterProfileView } from './components/MasterProfileView';
 import { WorkPreferencesView } from './components/WorkPreferencesView';
 import { ApplicationsView } from './components/ApplicationsView';
 import { SecondLookView } from './components/SecondLookView';
+import { AuthView } from './components/AuthView';
 
 interface SearchBannerState {
   message: string;
   showOpenApps?: boolean;
+  isError?: boolean;
 }
+
+function toJobApplication(job: ScoredJob): JobApplication {
+  return {
+    id: job.id,
+    roleTitle: job.roleTitle,
+    company: job.company,
+    location: job.location,
+    source: job.source,
+    compensation: job.compensation,
+    foundAt: job.foundAt,
+    status: 'ready_for_review',
+    fitLevel: job.fitScore >= 85 ? 'Strong fit' : 'Good fit',
+    fitReason: job.fitReason,
+    fitScore: job.fitScore,
+    jobSummary: job.jobSummary,
+    applyUrl: job.applyUrl,
+    packReady: false,
+    emphasizedFromProfile: [],
+    tailoredCv: {
+      summary: '',
+      skillsOrder: [],
+      sections: [],
+    },
+    coverLetter: '',
+  };
+}
+
+function toSecondLookJob(job: ScoredJob): SecondLookJob {
+  return {
+    id: job.id,
+    roleTitle: job.roleTitle,
+    company: job.company,
+    location: job.location,
+    source: job.source,
+    compensation: job.compensation,
+    foundAt: job.foundAt,
+    reason: job.fitReason,
+    jobSummary: job.jobSummary,
+    applyUrl: job.applyUrl,
+  };
+}
+
+function applyJobFeed(
+  feed: JobFeedResponse,
+  setApplications: React.Dispatch<React.SetStateAction<JobApplication[]>>,
+  setSecondLookJobs: React.Dispatch<React.SetStateAction<SecondLookJob[]>>,
+  setSelectedAppId: React.Dispatch<React.SetStateAction<string | null>>
+) {
+  const applications = feed.applications.map(toJobApplication);
+  setApplications(applications);
+  setSecondLookJobs(feed.secondLook.map(toSecondLookJob));
+  setSelectedAppId(applications[0]?.id ?? null);
+}
+
+type SaveStatus =
+  | { state: 'idle' }
+  | { state: 'saving' }
+  | { state: 'saved' }
+  | { state: 'error'; message: string };
 
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>('master-profile');
@@ -46,22 +113,180 @@ export default function App() {
   const [preferences, setPreferences] = useState<WorkPreferences>(
     INITIAL_WORK_PREFERENCES
   );
-  const [applications, setApplications] =
-    useState<JobApplication[]>(INITIAL_APPLICATIONS);
-  const [secondLookJobs, setSecondLookJobs] = useState<SecondLookJob[]>(
-    INITIAL_SECOND_LOOK_JOBS
+  const [authToken, setAuthToken] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : localStorage.getItem('eddie-token')
   );
-  const [selectedAppId, setSelectedAppId] = useState<string | null>(
-    INITIAL_APPLICATIONS[0]?.id ?? null
-  );
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>({ state: 'idle' });
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const workspaceDirty = useRef(false);
+  const revisionRef = useRef(0);
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveTimer = useRef<number | null>(null);
+  const [applications, setApplications] = useState<JobApplication[]>([]);
+  const [secondLookJobs, setSecondLookJobs] = useState<SecondLookJob[]>([]);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
 
   const [isSearching, setIsSearching] = useState(false);
   const [searchBanner, setSearchBanner] = useState<SearchBannerState | null>(null);
+  const [searchResults, setSearchResults] = useState<JobSearchResult[]>([]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('eddie-theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
+
+  useEffect(() => {
+    let active = true;
+    if (!authToken) {
+      setWorkspaceReady(false);
+      setIsBootstrapping(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setWorkspaceReady(false);
+    setWorkspaceError('');
+    setIsBootstrapping(true);
+    Promise.all([loadWorkspace(authToken), loadJobFeed(authToken)])
+      .then(([workspace, feed]) => {
+        if (!active) return;
+        workspaceDirty.current = false;
+        setProfile(workspace.profile);
+        setPreferences(workspace.preferences);
+        applyJobFeed(
+          feed,
+          setApplications,
+          setSecondLookJobs,
+          setSelectedAppId
+        );
+        setSaveStatus({ state: 'saved' });
+        setWorkspaceReady(true);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        if (error instanceof BackendApiError && error.status === 401) {
+          localStorage.removeItem('eddie-token');
+          setAuthToken(null);
+          return;
+        }
+        setWorkspaceError(
+          error instanceof Error
+            ? error.message
+            : 'Eddie couldn’t load your workspace. Please try again.'
+        );
+      })
+      .finally(() => {
+        if (active) setIsBootstrapping(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authToken, loadAttempt]);
+
+  useEffect(() => {
+    if (!authToken || !workspaceReady || !workspaceDirty.current) return;
+
+    const revision = workspaceRevision;
+    const snapshot: Workspace = { profile, preferences };
+    setSaveStatus({ state: 'saving' });
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      const operation = saveQueue.current.then(() =>
+        saveWorkspace(authToken, snapshot)
+      );
+      saveQueue.current = operation.then(
+        () => undefined,
+        () => undefined
+      );
+      operation
+        .then(() => {
+          if (revisionRef.current === revision) {
+            workspaceDirty.current = false;
+            setSaveStatus({ state: 'saved' });
+          }
+        })
+        .catch((error: unknown) => {
+          if (revisionRef.current === revision) {
+            setSaveStatus({
+              state: 'error',
+              message:
+                error instanceof Error
+                  ? error.message
+                  : 'Eddie couldn’t save your changes. Please try again.',
+            });
+          }
+        });
+    }, 500);
+
+    return () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    };
+  }, [authToken, preferences, profile, workspaceReady, workspaceRevision]);
+
+  const markWorkspaceDirty = () => {
+    workspaceDirty.current = true;
+    revisionRef.current += 1;
+    setWorkspaceRevision(revisionRef.current);
+  };
+
+  const handleChangeProfile = (updated: MasterProfile) => {
+    setProfile(updated);
+    markWorkspaceDirty();
+  };
+
+  const handleChangePreferences = (updated: WorkPreferences) => {
+    setPreferences(updated);
+    markWorkspaceDirty();
+  };
+
+  const handleSignOut = async () => {
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (authToken) {
+      try {
+        await saveQueue.current;
+        if (workspaceDirty.current) {
+          await saveWorkspace(authToken, { profile, preferences });
+        }
+      } catch (error) {
+        setSaveStatus({
+          state: 'error',
+          message:
+            error instanceof Error
+              ? `Couldn’t save before signing out: ${error.message}`
+              : 'Couldn’t save before signing out. Please try again.',
+        });
+        return;
+      }
+    }
+    localStorage.removeItem('eddie-token');
+    workspaceDirty.current = false;
+    setAuthToken(null);
+    setWorkspaceReady(false);
+    setSaveStatus({ state: 'idle' });
+  };
+
+  const handleAuthenticated = (token: string) => {
+    localStorage.setItem('eddie-token', token);
+    setWorkspaceError('');
+    setAuthToken(token);
+    setIsBootstrapping(true);
+  };
+
+  const handleRetrySave = () => {
+    markWorkspaceDirty();
+  };
 
   const sentCount = applications.filter((a) => a.status === 'sent').length;
   const readyCount = applications.filter(
@@ -69,57 +294,37 @@ export default function App() {
   ).length;
 
   const handleRunEddieSearch = async () => {
-    if (isSearching) return;
+    if (isSearching || !authToken) return;
     setIsSearching(true);
     setSearchBanner(null);
 
     try {
-      const result = await runJobSearch(
-        profile,
-        preferences,
-        applications.map((a) => a.id),
-        secondLookJobs.map((s) => s.id),
-        sentCount
+      const searchResult = await searchJobs(authToken);
+      setSearchResults(searchResult.jobs);
+      const feed = await scoreJobs(authToken);
+      applyJobFeed(
+        feed,
+        setApplications,
+        setSecondLookJobs,
+        setSelectedAppId
       );
-
-      if (result.newApplications.length > 0) {
-        setApplications((prev) => [...result.newApplications, ...prev]);
-        setSelectedAppId(result.newApplications[0].id);
-      }
-
-      if (result.newSecondLook.length > 0) {
-        setSecondLookJobs((prev) => [...result.newSecondLook, ...prev]);
-      }
-
-      const modeSummary = preferences.reviewBeforeSend
-        ? 'prepared in Ready for review'
-        : 'sent automatically within your limit';
-
-      if (result.newApplications.length > 0) {
-        setSearchBanner({
-          message: `Eddie scanned ${result.scannedSources.slice(0, 3).join(', ')} — ${result.newApplications.length} new fitting ${
-            result.newApplications.length === 1 ? 'role' : 'roles'
-          } ${modeSummary}${
-            result.newSecondLook.length > 0
-              ? ` and ${result.newSecondLook.length} placed in Second Look`
-              : ''
-          }.`,
-          showOpenApps: activeScreen !== 'applications',
-        });
-        if (activeScreen === 'work-preferences') {
-          setActiveScreen('applications');
-        }
-      } else if (result.skippedDueToLimit > 0) {
-        setSearchBanner({
-          message: `Eddie paused automatic sending because you hit your ${preferences.applicationLimit.count} per ${preferences.applicationLimit.period} limit.`,
-          showOpenApps: activeScreen !== 'applications',
-        });
-      } else {
-        setSearchBanner({
-          message: `Eddie checked ${result.scannedSources.slice(0, 3).join(', ')} — all matching roles from this demo batch are already in your feed.`,
-          showOpenApps: activeScreen !== 'applications',
-        });
-      }
+      setSearchBanner({
+        message: `Eddie found ${searchResult.jobs.length} live ${
+          searchResult.jobs.length === 1 ? 'role' : 'roles'
+        } through JSearch and scored ${feed.applications.length + feed.secondLook.length} jobs. ${feed.applications.length} passed to Applications; ${feed.secondLook.length} went to Second Look.`,
+      });
+      setActiveScreen(
+        feed.applications.length > 0 ? 'applications' : 'second-look'
+      );
+    } catch (error) {
+      setSearchResults([]);
+      setSearchBanner({
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Eddie couldn’t complete this search. Please try again.',
+        isError: true,
+      });
     } finally {
       setIsSearching(false);
     }
@@ -138,13 +343,6 @@ export default function App() {
     );
   };
 
-  const handleSendSecondLookToEddie = async (job: SecondLookJob) => {
-    const tailoredApp = await tailorSecondLookJob(job, profile);
-    setSecondLookJobs((prev) => prev.filter((item) => item.id !== job.id));
-    setApplications((prev) => [tailoredApp, ...prev]);
-    setSelectedAppId(tailoredApp.id);
-  };
-
   const handleMarkAppliedManually = (jobId: string) => {
     setSecondLookJobs((prev) =>
       prev.map((item) =>
@@ -152,6 +350,60 @@ export default function App() {
       )
     );
   };
+
+  if (isBootstrapping) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-[#FAF9F5] dark:bg-[#101616] text-[#617070] dark:text-[#98A7A7]">
+        <div className="flex items-center gap-3 text-sm">
+          <Loader2 className="w-5 h-5 animate-spin text-[#0F5C5B] dark:text-[#4AD2C5]" />
+          Loading your Eddie workspace…
+        </div>
+      </main>
+    );
+  }
+
+  if (!authToken) {
+    return <AuthView onAuthenticated={handleAuthenticated} />;
+  }
+
+  if (workspaceError) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-[#FAF9F5] dark:bg-[#101616] px-4 text-[#1C2424] dark:text-[#EDF2F2]">
+        <section className="w-full max-w-lg rounded-2xl border border-[#E4E0D5] dark:border-[#243030] bg-white dark:bg-[#151E1E] p-7">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" />
+            <div>
+              <h1 className="font-display text-lg font-semibold">Couldn’t load your workspace</h1>
+              <p role="alert" className="mt-2 text-sm text-[#617070] dark:text-[#98A7A7]">
+                {workspaceError}
+              </p>
+            </div>
+          </div>
+          <div className="mt-6 flex gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceError('');
+                setLoadAttempt((attempt) => attempt + 1);
+              }}
+              className="rounded-xl bg-[#0F5C5B] px-4 py-2 text-sm font-medium text-white hover:bg-[#0B4A49]"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="rounded-xl border border-[#D4CFC2] dark:border-[#2D3C3C] px-4 py-2 text-sm font-medium"
+            >
+              Sign out
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (!workspaceReady) return null;
 
   return (
     <div className="min-h-screen flex bg-[#FAF9F5] dark:bg-[#101616] text-[#1C2424] dark:text-[#EDF2F2] transition-colors duration-150">
@@ -170,6 +422,7 @@ export default function App() {
         userName={profile.fullName}
         userRole={profile.headline}
         userAvatar={profile.avatarUrl}
+        onSignOut={() => void handleSignOut()}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -181,6 +434,43 @@ export default function App() {
           isSearching={isSearching}
           onRunEddieSearch={handleRunEddieSearch}
         />
+
+        {saveStatus.state !== 'idle' && (
+          <div
+            aria-live="polite"
+            className={`border-b border-[#E4E0D5] dark:border-[#243030] ${
+              saveStatus.state === 'error'
+                ? 'bg-red-50 dark:bg-red-950/30'
+                : 'bg-[#F3F1EA] dark:bg-[#141D1D]'
+            }`}
+          >
+            <div className="max-w-[1220px] mx-auto px-4 sm:px-8 py-2 flex items-center gap-2 text-xs">
+              {saveStatus.state === 'saving' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F5C5B] dark:text-[#4AD2C5]" />
+                  <span className="text-[#617070] dark:text-[#98A7A7]">Saving your changes…</span>
+                </>
+              ) : saveStatus.state === 'saved' ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#0F5C5B] dark:text-[#4AD2C5]" />
+                  <span className="text-[#617070] dark:text-[#98A7A7]">Your profile and preferences are saved.</span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                  <span role="alert" className="text-red-700 dark:text-red-300">{saveStatus.message}</span>
+                  <button
+                    type="button"
+                    onClick={handleRetrySave}
+                    className="ml-auto font-semibold text-red-700 dark:text-red-300 underline"
+                  >
+                    Retry
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Inline working / result bar when Eddie runs a search */}
         {(isSearching || searchBanner) && (
@@ -197,8 +487,18 @@ export default function App() {
               ) : (
                 searchBanner && (
                   <>
-                    <div className="flex items-center gap-2.5 text-[#1C2424] dark:text-[#DCE6E6]">
-                      <CheckCircle2 className="w-4 h-4 text-[#0F5C5B] dark:text-[#4AD2C5] shrink-0" />
+                    <div
+                      className={`flex items-center gap-2.5 ${
+                        searchBanner.isError
+                          ? 'text-red-700 dark:text-red-300'
+                          : 'text-[#1C2424] dark:text-[#DCE6E6]'
+                      }`}
+                    >
+                      {searchBanner.isError ? (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-[#0F5C5B] dark:text-[#4AD2C5] shrink-0" />
+                      )}
                       <span>{searchBanner.message}</span>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
@@ -234,18 +534,20 @@ export default function App() {
           {activeScreen === 'master-profile' && (
             <MasterProfileView
               profile={profile}
-              onChangeProfile={setProfile}
+              onChangeProfile={handleChangeProfile}
               onGoToPreferences={() => setActiveScreen('work-preferences')}
+              authToken={authToken}
             />
           )}
 
           {activeScreen === 'work-preferences' && (
             <WorkPreferencesView
               preferences={preferences}
-              onChangePreferences={setPreferences}
+              onChangePreferences={handleChangePreferences}
               sentCount={sentCount}
               isSearching={isSearching}
               onRunEddieSearch={handleRunEddieSearch}
+              searchResults={searchResults}
             />
           )}
 
@@ -265,9 +567,7 @@ export default function App() {
           {activeScreen === 'second-look' && (
             <SecondLookView
               jobs={secondLookJobs}
-              onSendToEddie={handleSendSecondLookToEddie}
               onMarkAppliedManually={handleMarkAppliedManually}
-              onOpenApplications={() => setActiveScreen('applications')}
             />
           )}
         </main>

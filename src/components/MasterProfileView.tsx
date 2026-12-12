@@ -20,12 +20,43 @@ import {
   ProfileThemeId,
   ProjectItem,
 } from '../types/eddie';
-import { getEddieReaction, parseUploadedCv } from '../services/eddieService';
+import { getEddieReaction } from '../services/eddieService';
+import { parseCv } from '../services/backendApi';
 
 interface MasterProfileViewProps {
   profile: MasterProfile;
   onChangeProfile: (updated: MasterProfile) => void;
   onGoToPreferences: () => void;
+  authToken: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isMasterProfile(value: unknown): value is MasterProfile {
+  if (!isRecord(value)) return false;
+  const basics = value.basics;
+  const onlinePresence = value.onlinePresence;
+  const direction = value.direction;
+  const personal = value.personal;
+  return (
+    typeof value.fullName === 'string' &&
+    typeof value.headline === 'string' &&
+    typeof value.location === 'string' &&
+    typeof value.email === 'string' &&
+    typeof value.avatarUrl === 'string' &&
+    isRecord(basics) &&
+    Array.isArray(basics.education) &&
+    Array.isArray(basics.workExperience) &&
+    Array.isArray(basics.skills) &&
+    isRecord(onlinePresence) &&
+    Array.isArray(onlinePresence.otherLinks) &&
+    Array.isArray(onlinePresence.projects) &&
+    isRecord(direction) &&
+    isRecord(personal) &&
+    Array.isArray(personal.stories)
+  );
 }
 
 const THEMES: {
@@ -68,57 +99,104 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   profile,
   onChangeProfile,
   onGoToPreferences,
+  authToken,
 }) => {
   const [activeTheme, setActiveTheme] = useState<ProfileThemeId>('basics');
   const [showUploadPanel, setShowUploadPanel] = useState(false);
-  const [isParsingCv, setIsParsingCv] = useState(false);
-  const [parsingFileName, setParsingFileName] = useState('');
   const [cvDiff, setCvDiff] = useState<CvParseDiff | null>(null);
   const [reviewDraft, setReviewDraft] = useState<MasterProfile | null>(null);
+  const [reviewJson, setReviewJson] = useState('');
+  const [reviewJsonError, setReviewJsonError] = useState('');
+  const [isParsingCv, setIsParsingCv] = useState(false);
+  const [cvError, setCvError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Small inline add-inputs
   const [newSkill, setNewSkill] = useState('');
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   const currentThemeIndex = THEMES.findIndex((t) => t.id === activeTheme);
   const currentThemeMeta = THEMES[currentThemeIndex];
   const reaction = getEddieReaction(activeTheme, profile);
 
-  const handleCvFileChosen = async (fileName: string) => {
-    setParsingFileName(fileName);
+  const updateReviewDraft = (updated: MasterProfile) => {
+    setReviewDraft(updated);
+    setReviewJson(JSON.stringify(updated, null, 2));
+    setReviewJsonError('');
+  };
+
+  const handleCvFileChosen = async (file: File) => {
+    const isPdf =
+      file.name.toLowerCase().endsWith('.pdf') ||
+      file.type === 'application/pdf';
+    if (!isPdf) {
+      setCvError('Please choose a PDF file.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setCvError('Please choose a PDF smaller than 5 MB.');
+      return;
+    }
+
+    setCvError('');
     setIsParsingCv(true);
     try {
-      const result = await parseUploadedCv(fileName, profile);
+      const result = await parseCv(authToken, file);
       setCvDiff(result);
       setReviewDraft(result.proposedProfile);
+      setReviewJson(JSON.stringify(result.proposedProfile, null, 2));
+      setReviewJsonError('');
+    } catch (error) {
+      setCvError(
+        error instanceof Error
+          ? error.message
+          : 'Eddie couldn’t read this CV. Please try another PDF.'
+      );
     } finally {
       setIsParsingCv(false);
     }
   };
 
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      handleCvFileChosen(file.name);
-      e.target.value = '';
+  const handleFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) void handleCvFileChosen(file);
+    event.target.value = '';
+  };
+
+  const handleReviewJsonChange = (value: string) => {
+    setReviewJson(value);
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (!isMasterProfile(parsed)) {
+        throw new Error('The profile structure is incomplete.');
+      }
+      setReviewDraft(parsed);
+      setReviewJsonError('');
+    } catch {
+      setReviewJsonError(
+        'The JSON is not valid or is missing required profile sections.'
+      );
     }
   };
 
   const handleApplyReviewDraft = () => {
+    if (reviewJsonError) return;
     if (reviewDraft) {
       onChangeProfile(reviewDraft);
     }
     setCvDiff(null);
     setReviewDraft(null);
+    setReviewJson('');
+    setReviewJsonError('');
     setShowUploadPanel(false);
   };
 
   const handleCancelReview = () => {
     setCvDiff(null);
     setReviewDraft(null);
+    setReviewJson('');
+    setReviewJsonError('');
   };
 
   // --- Basics helpers ---
@@ -166,10 +244,10 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   const handleAddExperience = () => {
     const nextItem: ExperienceItem = {
       id: `exp-${Date.now()}`,
-      role: 'New Role Title',
-      company: 'Company or Studio',
-      period: '2025 – Present',
-      highlights: ['Describe one concrete thing you built or improved.'],
+      role: '',
+      company: '',
+      period: '',
+      highlights: [''],
     };
     onChangeProfile({
       ...profile,
@@ -205,10 +283,10 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   const handleAddEducation = () => {
     const nextEdu: EducationItem = {
       id: `edu-${Date.now()}`,
-      institution: 'School or Program',
-      degree: 'Degree or Certificate',
-      period: '2024',
-      details: 'Key focus or capstone.',
+      institution: '',
+      degree: '',
+      period: '',
+      details: '',
     };
     onChangeProfile({
       ...profile,
@@ -276,10 +354,10 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   const handleAddProject = () => {
     const nextProject: ProjectItem = {
       id: `proj-${Date.now()}`,
-      name: 'New Project',
-      summary: 'One or two sentences explaining what it does and why you built it.',
-      url: 'https://github.com/tunde-adebayo/',
-      stack: 'React, TypeScript',
+      name: '',
+      summary: '',
+      url: '',
+      stack: '',
     };
     onChangeProfile({
       ...profile,
@@ -316,7 +394,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   const handleAddStory = () => {
     const nextStory: PersonalStory = {
       id: `story-${Date.now()}`,
-      title: 'A moment you solved a tricky problem',
+      title: '',
       story: '',
     };
     onChangeProfile({
@@ -365,7 +443,8 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
             <button
               type="button"
               onClick={handleApplyReviewDraft}
-              className="px-4 py-2 rounded-xl text-sm font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] transition-colors whitespace-nowrap"
+              disabled={Boolean(reviewJsonError)}
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Confirm sorted profile
             </button>
@@ -397,7 +476,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 rows={3}
                 value={reviewDraft.basics.bio}
                 onChange={(e) =>
-                  setReviewDraft({
+                  updateReviewDraft({
                     ...reviewDraft,
                     basics: { ...reviewDraft.basics, bio: e.target.value },
                   })
@@ -415,7 +494,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 type="text"
                 value={reviewDraft.basics.skills.join(', ')}
                 onChange={(e) =>
-                  setReviewDraft({
+                  updateReviewDraft({
                     ...reviewDraft,
                     basics: {
                       ...reviewDraft.basics,
@@ -440,7 +519,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                   type="url"
                   value={reviewDraft.onlinePresence.github}
                   onChange={(e) =>
-                    setReviewDraft({
+                    updateReviewDraft({
                       ...reviewDraft,
                       onlinePresence: {
                         ...reviewDraft.onlinePresence,
@@ -459,7 +538,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                   type="url"
                   value={reviewDraft.onlinePresence.portfolio}
                   onChange={(e) =>
-                    setReviewDraft({
+                    updateReviewDraft({
                       ...reviewDraft,
                       onlinePresence: {
                         ...reviewDraft.onlinePresence,
@@ -480,7 +559,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 rows={2}
                 value={reviewDraft.direction.learning}
                 onChange={(e) =>
-                  setReviewDraft({
+                  updateReviewDraft({
                     ...reviewDraft,
                     direction: {
                       ...reviewDraft.direction,
@@ -490,6 +569,30 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 }
                 className="w-full rounded-xl bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2B3939] px-3.5 py-2.5 text-sm leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
               />
+            </div>
+
+            <div className="pt-6 border-t border-[#E4E0D5] dark:border-[#243030]">
+              <label
+                htmlFor="cv-review-json"
+                className="block text-xs font-semibold text-[#5A6767] dark:text-[#96A5A5] mb-2"
+              >
+                Structured profile JSON · review and correct every section
+              </label>
+              <textarea
+                id="cv-review-json"
+                rows={18}
+                value={reviewJson}
+                onChange={(event) =>
+                  handleReviewJsonChange(event.target.value)
+                }
+                spellCheck={false}
+                className="w-full rounded-xl bg-[#101616] dark:bg-[#0B1010] border border-[#2A3838] px-4 py-3 font-mono text-xs leading-relaxed text-[#DCE6E6] outline-none"
+              />
+              {reviewJsonError && (
+                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+                  {reviewJsonError}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -503,12 +606,27 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 pb-6 border-b border-[#E4E0D5] dark:border-[#243030]">
         <div className="flex items-center gap-4 min-w-0">
           <div className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-[#D9E5E4] dark:bg-[#1E2A2A] border border-[#DCD7C9] dark:border-[#2B3A3A]">
-            <img
-              src={profile.avatarUrl}
-              alt={profile.fullName}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
+            {profile.avatarUrl ? (
+              <img
+                src={profile.avatarUrl}
+                alt={profile.fullName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="w-full h-full flex items-center justify-center text-sm font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]"
+              >
+                {profile.fullName
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((part) => part[0])
+                  .join('')
+                  .toUpperCase()}
+              </div>
+            )}
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -551,41 +669,33 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
           {isParsingCv ? (
             <div className="flex items-center gap-3 py-4 text-sm text-[#0F5C5B] dark:text-[#4AD2C5]">
               <Loader2 className="w-5 h-5 animate-spin text-[#22D3EE]" />
-              <span>
-                Eddie is reading <strong>{parsingFileName}</strong> and sorting your experience,
-                skills, and links into the four themes…
-              </span>
+              <span>Reading your PDF and sorting it into the four profile themes…</span>
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#F3F1EA] dark:bg-[#161E1E] border border-dashed border-[#C7C1B2] dark:border-[#304040] p-5">
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                  Drop in an old CV PDF and let Eddie sort it for you
-                </p>
-                <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
-                  He breaks old resumes into Basics, Proof, Direction, and You—then lets you review
-                  every line before saving.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] text-[#FAF9F5] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileUp className="w-3.5 h-3.5" />
-                  <span>Choose PDF file</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCvFileChosen('Tunde_Adebayo_CV_2025.pdf')}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium border border-[#CFCAC0] dark:border-[#2F3F3F] bg-white dark:bg-[#1D2727] hover:bg-[#FAF9F5] dark:hover:bg-[#233030] text-[#1C2424] dark:text-[#EDF2F2] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-[#C46D28] dark:text-[#E3944E]" />
-                  <span>Try sample PDF</span>
-                </button>
-              </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#F3F1EA] dark:bg-[#161E1E] border border-dashed border-[#C7C1B2] dark:border-[#304040] p-5">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+                Upload a text-readable CV PDF
+              </p>
+              <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
+                Eddie extracts the text, sorts it with Gemini, and lets you review every field
+                before saving. Maximum 5 MB and 25 pages.
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] text-[#FAF9F5] transition-colors whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Choose PDF file</span>
+            </button>
+          </div>
+          )}
+          {cvError && (
+            <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">
+              {cvError}
+            </p>
           )}
         </div>
       )}

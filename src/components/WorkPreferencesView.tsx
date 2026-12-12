@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Plus, Sparkles, Loader2, ShieldCheck, Send } from 'lucide-react';
 import { AVAILABLE_JOB_SOURCES } from '../data/mockProfile';
-import { WorkPreferences } from '../types/eddie';
+import { JobSearchResult, WorkPreferences } from '../types/eddie';
 
 interface WorkPreferencesViewProps {
   preferences: WorkPreferences;
@@ -9,6 +9,7 @@ interface WorkPreferencesViewProps {
   sentCount: number;
   isSearching: boolean;
   onRunEddieSearch: () => void;
+  searchResults: JobSearchResult[];
 }
 
 export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
@@ -17,6 +18,7 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
   sentCount,
   isSearching,
   onRunEddieSearch,
+  searchResults,
 }) => {
   const [roleWantedInput, setRoleWantedInput] = useState('');
   const [roleAvoidedInput, setRoleAvoidedInput] = useState('');
@@ -80,6 +82,8 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
   };
 
   const periodLabel = preferences.applicationLimit.period === 'day' ? 'day' : 'hour';
+  const searchPeriodLabel =
+    preferences.searchLimit.period === 'day' ? 'day' : 'hour';
 
   return (
     <div className="max-w-[1220px] mx-auto px-4 sm:px-8 py-8">
@@ -360,6 +364,93 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
         {/* Right Control Column: Pace + Review Switch */}
         <aside className="lg:col-span-5">
           <div className="lg:sticky lg:top-24 rounded-2xl bg-[#F3F1EA] dark:bg-[#151E1E] border border-[#E4E0D5] dark:border-[#243030] p-6 sm:p-7 space-y-7">
+            {/* Search Limit */}
+            <div className="space-y-3 pb-6 border-b border-[#E2DED2] dark:border-[#253232]">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-lg font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+                  Search limit
+                </h3>
+                <span className="text-xs font-mono tabular-nums text-[#5A6767] dark:text-[#93A3A3]">
+                  {preferences.searchLimit.count} per {searchPeriodLabel}
+                </span>
+              </div>
+              <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
+                Keep live searches measured so your JSearch usage stays under control.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <div className="inline-flex items-center rounded-xl bg-white dark:bg-[#182222] border border-[#DFDBD0] dark:border-[#2A3838]">
+                  <button
+                    type="button"
+                    aria-label="Decrease search limit"
+                    onClick={() =>
+                      onChangePreferences({
+                        ...preferences,
+                        searchLimit: {
+                          ...preferences.searchLimit,
+                          count: Math.max(1, preferences.searchLimit.count - 1),
+                        },
+                      })
+                    }
+                    className="px-3 py-2 text-sm font-medium text-[#4B5858] dark:text-[#A3B1B1] hover:text-[#1C2424] dark:hover:text-white cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <span className="px-3 py-2 text-sm font-mono tabular-nums font-semibold text-[#1C2424] dark:text-[#EDF2F2] min-w-[2.5rem] text-center">
+                    {preferences.searchLimit.count}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase search limit"
+                    onClick={() =>
+                      onChangePreferences({
+                        ...preferences,
+                        searchLimit: {
+                          ...preferences.searchLimit,
+                          count: Math.min(25, preferences.searchLimit.count + 1),
+                        },
+                      })
+                    }
+                    className="px-3 py-2 text-sm font-medium text-[#4B5858] dark:text-[#A3B1B1] hover:text-[#1C2424] dark:hover:text-white cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Search limit period"
+                  className="inline-flex p-1 rounded-xl bg-[#E7E3D7] dark:bg-[#1C2727]"
+                >
+                  {(['day', 'hour'] as const).map((period) => {
+                    const active = preferences.searchLimit.period === period;
+                    return (
+                      <button
+                        key={period}
+                        type="button"
+                        onClick={() =>
+                          onChangePreferences({
+                            ...preferences,
+                            searchLimit: {
+                              ...preferences.searchLimit,
+                              period,
+                            },
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                            : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                        }`}
+                      >
+                        per {period}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             {/* Application Limit */}
             <div className="space-y-3 pb-6 border-b border-[#E2DED2] dark:border-[#253232]">
               <div className="flex items-center justify-between gap-2">
@@ -549,6 +640,60 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
           </div>
         </aside>
       </div>
+
+      {searchResults.length > 0 && (
+        <section className="mt-10 pt-8 border-t border-[#E4E0D5] dark:border-[#243030]">
+          <div className="mb-5">
+            <h2 className="font-display text-xl font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+              Eddie’s live shortlist
+            </h2>
+            <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
+              {searchResults.length} current roles found through JSearch. These are search
+              results only; fit scoring and tailoring arrive in later phases.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {searchResults.map((job) => (
+              <article
+                key={job.id}
+                className="rounded-2xl bg-white dark:bg-[#151E1E] border border-[#E4E0D5] dark:border-[#243030] p-5 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]">
+                      {job.source}
+                    </p>
+                    <h3 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2] mt-1">
+                      {job.roleTitle}
+                    </h3>
+                    <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
+                      {job.company} · {job.location}
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-[#617070] dark:text-[#91A0A0] text-right shrink-0">
+                    {job.foundAt}
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-[#4B5858] dark:text-[#A3B1B1]">
+                  {job.compensation}
+                </p>
+                <p className="text-xs leading-relaxed text-[#617070] dark:text-[#91A0A0] line-clamp-3">
+                  {job.jobSummary}
+                </p>
+                <a
+                  href={job.applyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center text-xs font-semibold text-[#0F5C5B] dark:text-[#4AD2C5] hover:underline"
+                >
+                  Open job link →
+                </a>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

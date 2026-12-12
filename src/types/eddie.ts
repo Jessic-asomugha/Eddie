@@ -78,7 +78,41 @@ export interface WorkPreferences {
     count: number;
     period: 'day' | 'hour';
   };
+  searchLimit: {
+    count: number;
+    period: 'day' | 'hour';
+  };
   reviewBeforeSend: boolean;
+}
+
+export interface JobSearchResult {
+  id: string;
+  roleTitle: string;
+  company: string;
+  location: string;
+  source: string;
+  compensation: string;
+  foundAt: string;
+  jobSummary: string;
+  applyUrl: string;
+}
+
+export interface JobSearchResponse {
+  jobs: JobSearchResult[];
+  searchedSources: string[];
+  searchesUsed: number;
+  searchesLimit: number;
+}
+
+export interface ScoredJob extends JobSearchResult {
+  fitScore: number;
+  fitReason: string;
+  passes: boolean;
+}
+
+export interface JobFeedResponse {
+  applications: ScoredJob[];
+  secondLook: ScoredJob[];
 }
 
 export type ApplicationStatus = 'ready_for_review' | 'sent';
@@ -111,7 +145,10 @@ export interface JobApplication {
   status: ApplicationStatus;
   fitLevel: FitLevel;
   fitReason: string;
+  fitScore?: number;
   jobSummary: string;
+  applyUrl?: string;
+  packReady?: boolean;
   emphasizedFromProfile: string[];
   tailoredCv: TailoredCv;
   coverLetter: string;

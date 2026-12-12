@@ -47,6 +47,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
 
   const selectedApp =
     filteredApps.find((a) => a.id === selectedId) ?? filteredApps[0] ?? null;
+  const hasPack = selectedApp?.packReady !== false;
 
   useEffect(() => {
     setIsEditing(false);
@@ -246,7 +247,19 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
 
                   {/* Primary Action Buttons */}
                   <div className="flex items-center gap-2.5 shrink-0">
-                    {selectedApp.status === 'ready_for_review' ? (
+                    {!hasPack ? (
+                      selectedApp.applyUrl ? (
+                        <a
+                          href={selectedApp.applyUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] transition-colors whitespace-nowrap"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5 rotate-[135deg]" />
+                          <span>Open job link</span>
+                        </a>
+                      ) : null
+                    ) : selectedApp.status === 'ready_for_review' ? (
                       <>
                         <button
                           type="button"
@@ -285,7 +298,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 </div>
 
                 {/* Limit reached notice */}
-                {selectedApp.status === 'ready_for_review' && limitReached && (
+                {hasPack && selectedApp.status === 'ready_for_review' && limitReached && (
                   <div className="flex items-center justify-between gap-3 rounded-xl bg-[#C46D28]/10 dark:bg-[#E3944E]/15 px-3.5 py-2.5 text-xs text-[#914E19] dark:text-[#F0B47C]">
                     <div className="flex items-center gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0" />
@@ -324,6 +337,19 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 </div>
               </div>
 
+              {!hasPack ? (
+                <div className="rounded-xl border border-dashed border-[#D4CFC2] dark:border-[#2D3C3C] px-5 py-8 text-center space-y-2">
+                  <Sparkles className="w-5 h-5 mx-auto text-[#22D3EE]" />
+                  <p className="text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2]">
+                    Application pack not generated yet
+                  </p>
+                  <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
+                    Eddie has scored this role. A tailored CV and cover letter arrive in Phase 5,
+                    only when you choose to generate one.
+                  </p>
+                </div>
+              ) : (
+                <>
               {/* Document Switcher */}
               <div className="flex items-center justify-between gap-4">
                 <div
@@ -514,6 +540,8 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     </div>
                   )}
                 </div>
+              )}
+                </>
               )}
             </div>
           ) : (

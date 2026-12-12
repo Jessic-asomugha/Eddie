@@ -162,6 +162,10 @@ export const INITIAL_WORK_PREFERENCES: WorkPreferences = {
     count: 5,
     period: 'day',
   },
+  searchLimit: {
+    count: 10,
+    period: 'hour',
+  },
   reviewBeforeSend: true,
 };
 

@@ -11,6 +11,7 @@ import {
   Sun,
   Moon,
   X,
+  LogOut,
 } from 'lucide-react';
 import { ScreenId } from '../types/eddie';
 import { EddieMark } from './EddieMark';
@@ -30,6 +31,7 @@ interface SidebarProps {
   userName: string;
   userRole: string;
   userAvatar: string;
+  onSignOut: () => void;
 }
 
 interface NavItem {
@@ -55,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userName,
   userRole,
   userAvatar,
+  onSignOut,
 }) => {
   const navItems: NavItem[] = [
     {
@@ -274,6 +277,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             type="button"
+            onClick={onSignOut}
+            title={isCompact ? 'Sign out' : undefined}
+            className={`w-full flex items-center ${
+              isCompact ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
+            } rounded-xl text-xs font-medium text-[#687575] dark:text-[#A3B1B1] hover:bg-[#EAE7DD] dark:hover:bg-[#1A2424] transition-colors`}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!isCompact && <span>Sign out</span>}
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleNavClick('master-profile')}
             title={isCompact ? `${userName} — ${userRole}` : undefined}
             className={`w-full flex items-center ${
@@ -281,12 +296,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             } rounded-xl hover:bg-[#EAE7DD] dark:hover:bg-[#1A2424] transition-colors text-left`}
           >
             <div className="w-8 h-8 rounded-full overflow-hidden shrink-0 bg-[#D9E5E4] dark:bg-[#233333] border border-[#D4CFC2] dark:border-[#2E3D3D] flex items-center justify-center">
-              <img
-                src={userAvatar}
-                alt={userName}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
+              {userAvatar ? (
+                <img
+                  src={userAvatar}
+                  alt={userName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span aria-hidden="true" className="text-xs font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]">
+                  {userName
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((part) => part[0])
+                    .join('')
+                    .toUpperCase()}
+                </span>
+              )}
             </div>
             {!isCompact && (
               <div className="min-w-0 flex-1">

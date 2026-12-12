@@ -1,20 +1,103 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Eddie
 
-# Run and deploy your AI Studio app
+Eddie is a React app with a FastAPI backend. Phase 1 adds email/password accounts, JWT sessions, and private storage for each user's Master Profile and Work Preferences. Phase 2 adds authenticated PDF upload, server-side text extraction, Gemini profile sorting, and a review-before-save screen. The rest of the app remains in demo mode until its later backend phases.
 
-This contains everything you need to run your app locally.
+## Run locally
 
-View your app in AI Studio: https://ai.studio/apps/83d62772-2bdd-4e49-b7f8-c9d7d3dcba59
+Prerequisites: Node.js and Python 3.10+.
 
-## Run Locally
+1. Install the frontend dependencies:
 
-**Prerequisites:**  Node.js
+   ```powershell
+   npm install --legacy-peer-deps
+   ```
 
+   This accommodates the existing Vite/esbuild peer-version mismatch in the demo's package manifest.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+2. Set up and start the backend from the `backend` folder:
+
+   ```powershell
+   cd backend
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
+   Copy-Item .env.example .env
+   ```
+
+   Put a randomly generated value in `JWT_SECRET` in `backend\.env`. For example:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+   Leave `DATABASE_URL` empty for the local SQLite database.
+
+   Phase 2 also needs `GEMINI_API_KEY` in `backend\.env`. Add your Gemini API key there, and leave `GEMINI_MODEL=gemini-2.5-flash` unless you deliberately want another model.
+
+   Phase 3 needs `JSEARCH_API_KEY` in `backend\.env`. Use the RapidAPI key for JSearch, and leave `JSEARCH_API_HOST=jsearch.p.rapidapi.com`. Never put either key in the React app.
+
+   Phase 4 needs `GROQ_API_KEY` in `backend\.env`. Leave `GROQ_MODEL=llama-3.1-8b-instant` unless you deliberately want another Groq model. Never put this key in the React app.
+
+   Start FastAPI:
+
+   ```powershell
+   python -m uvicorn app.main:app --reload
+   ```
+
+   The API docs are available at [http://localhost:8000/docs](http://localhost:8000/docs).
+
+3. In a second terminal at the project root, start the React app:
+
+   ```powershell
+   npm run dev
+   ```
+
+   Open [http://localhost:3000](http://localhost:3000), create an account, and edit your Master Profile or Work Preferences. Changes save automatically to the backend.
+
+   To point the browser app at a different backend, set the non-secret `VITE_API_BASE_URL` environment variable before starting Vite. CORS origins are configured through the backend's `CORS_ORIGINS` variable.
+
+## Phase 1 API
+
+- `POST /api/auth/register` and `POST /api/auth/login` return a bearer JWT.
+- `GET /api/auth/me` returns the signed-in account.
+- `GET` / `PUT /api/profile` load and save the Master Profile.
+- `GET` / `PUT /api/preferences` load and save Work Preferences.
+- `GET` / `PUT /api/workspace` load and atomically save both.
+
+The backend hashes passwords and scopes profile/preferences to the authenticated user. Use environment variables for `JWT_SECRET`, `DATABASE_URL`, and `CORS_ORIGINS`; no model API keys are needed in this phase or in the React app.
+
+For PostgreSQL, set `DATABASE_URL` to the Render database connection URL. The backend accepts both `postgres://` and `postgresql://` URLs.
+
+## Phase 2 CV upload
+
+- `POST /api/cv/parse` accepts an authenticated multipart PDF upload.
+- The backend verifies the JWT, limits the file to 5 MB and 25 pages, extracts text with `pypdf`, and sends that text to Gemini through the single `model_calls.py` module.
+- Gemini returns a structured profile proposal. The API preserves your account email, avatar, and existing personal stories/writing voice.
+- The React review screen lets you edit the structured JSON before confirming. Nothing is saved until you confirm.
+
+Friendly errors are returned when the key is missing, Gemini is rate-limited, the PDF is unreadable, or no text can be extracted.
+
+## Phase 3 live job search
+
+- `POST /api/jobs/search` uses the signed-in user's roles, location, and selected job sources.
+- JSearch is called through RapidAPI for at most two wanted roles, and results are filtered to selected sources.
+- The response is a short live-job shortlist; fit scoring and tailoring are not run yet.
+- `searchLimit` is saved in Work Preferences and controls searches per hour or day.
+- Successful searches are counted in `search_usage`; a limit error is returned without retries.
+
+## Phase 4 fit scoring
+
+- `POST /api/jobs/score` scores only persisted jobs whose `scored_at` is empty.
+- Groq receives the Master Profile, Work Preferences, and each new job description through the single `model_calls.py` module.
+- Groq returns a 0–100 score and one-line reason. The backend uses 70 as the pass threshold.
+- Passing jobs appear in Applications; lower-scoring jobs appear in Second Look.
+- `GET /api/jobs/feed` reloads the saved score split.
+- Results are stored in `job_records`, so a job is never scored twice.
+- Groq errors and rate limits are shown as friendly messages with no retry loop.
+
+Run backend tests from the project root:
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\backend\.venv\Scripts\python.exe -m pytest backend\tests
+```

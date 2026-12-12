@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   ArrowUpRight,
   Check,
-  Loader2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -10,30 +9,14 @@ import { SecondLookJob } from '../types/eddie';
 
 interface SecondLookViewProps {
   jobs: SecondLookJob[];
-  onSendToEddie: (job: SecondLookJob) => Promise<void>;
   onMarkAppliedManually: (jobId: string) => void;
-  onOpenApplications: () => void;
 }
 
 export const SecondLookView: React.FC<SecondLookViewProps> = ({
   jobs,
-  onSendToEddie,
   onMarkAppliedManually,
-  onOpenApplications,
 }) => {
-  const [tailoringId, setTailoringId] = useState<string | null>(null);
   const [manualModalJob, setManualModalJob] = useState<SecondLookJob | null>(null);
-  const [promotedNotice, setPromotedNotice] = useState<string | null>(null);
-
-  const handleTailor = async (job: SecondLookJob) => {
-    setTailoringId(job.id);
-    try {
-      await onSendToEddie(job);
-      setPromotedNotice(`${job.roleTitle} at ${job.company}`);
-    } finally {
-      setTailoringId(null);
-    }
-  };
 
   return (
     <div className="max-w-[980px] mx-auto px-4 sm:px-8 py-8 space-y-6">
@@ -45,30 +28,13 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
           </h2>
           <p className="text-sm text-[#5A6767] dark:text-[#98A7A7]">
             Eddie spotted these while scanning your sources, but judged them not quite aligned
-            enough to spend tailoring time on. Override any role if you want it.
+            enough for Applications. Review the reason or open the original listing.
           </p>
         </div>
         <span className="text-xs font-mono tabular-nums text-[#617070] dark:text-[#8E9E9E] whitespace-nowrap">
           {jobs.length} {jobs.length === 1 ? 'role' : 'roles'}
         </span>
       </div>
-
-      {/* Banner when promoted to Applications */}
-      {promotedNotice && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-[#0F5C5B]/10 dark:bg-[#1B7F7A]/20 border border-[#0F5C5B]/25 dark:border-[#4AD2C5]/30 px-4 py-3 text-xs sm:text-sm text-[#0F5C5B] dark:text-[#4AD2C5]">
-          <span>
-            Eddie tailored a CV & cover letter for <strong>{promotedNotice}</strong> and moved it
-            to Applications.
-          </span>
-          <button
-            type="button"
-            onClick={onOpenApplications}
-            className="font-semibold underline whitespace-nowrap self-start sm:self-center cursor-pointer"
-          >
-            Open Applications
-          </button>
-        </div>
-      )}
 
       {/* Editorial List with Hairline Dividers */}
       {jobs.length === 0 ? (
@@ -83,7 +49,6 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
       ) : (
         <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
           {jobs.map((job) => {
-            const isTailoring = tailoringId === job.id;
             return (
               <article
                 key={job.id}
@@ -123,21 +88,11 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={() => handleTailor(job)}
-                        disabled={Boolean(tailoringId)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+                        disabled
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] text-[#FAF9F5] opacity-60 cursor-not-allowed whitespace-nowrap"
                       >
-                        {isTailoring ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
-                            <span>Tailoring…</span>
-                          </>
-                        ) : (
-                          <>
-                            <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
-                            <span>Send to Eddie for tailoring</span>
-                          </>
-                        )}
+                        <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
+                        <span>Tailoring in Phase 5</span>
                       </button>
 
                       <button
