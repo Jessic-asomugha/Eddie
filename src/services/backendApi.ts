@@ -1,4 +1,6 @@
 import {
+  ApplicationPack,
+  ApplicationPackResponse,
   CvParseDiff,
   JobFeedResponse,
   JobSearchResponse,
@@ -110,4 +112,58 @@ export function scoreJobs(token: string): Promise<JobFeedResponse> {
 
 export function loadJobFeed(token: string): Promise<JobFeedResponse> {
   return request('/api/jobs/feed', {}, token);
+}
+
+export function generateApplicationPack(
+  token: string,
+  jobId: string,
+  includeCoverLetter: boolean
+): Promise<ApplicationPackResponse> {
+  return request(
+    `/api/jobs/${encodeURIComponent(jobId)}/pack`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ includeCoverLetter }),
+    },
+    token
+  );
+}
+
+export function saveApplicationPack(
+  token: string,
+  jobId: string,
+  pack: ApplicationPack
+): Promise<ApplicationPackResponse> {
+  return request(
+    `/api/jobs/${encodeURIComponent(jobId)}/pack`,
+    { method: 'PUT', body: JSON.stringify(pack) },
+    token
+  );
+}
+
+export async function downloadPackPdf(
+  token: string,
+  path: string
+): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new BackendApiError(
+      'Could not reach Eddie’s backend. Check that the API is running and try again.',
+      0
+    );
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as
+      | { detail?: string }
+      | null;
+    throw new BackendApiError(
+      body?.detail ?? `The PDF download failed (${response.status}).`,
+      response.status
+    );
+  }
+  return response.blob();
 }

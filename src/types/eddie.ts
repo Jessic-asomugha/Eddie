@@ -108,6 +108,8 @@ export interface ScoredJob extends JobSearchResult {
   fitScore: number;
   fitReason: string;
   passes: boolean;
+  packReady: boolean;
+  applicationPack: ApplicationPack | null;
 }
 
 export interface JobFeedResponse {
@@ -133,6 +135,28 @@ export interface TailoredCv {
   sections: TailoredCvSection[];
 }
 
+export interface ApplicationPackFitSummary {
+  matches: string[];
+  skillGaps: string[];
+}
+
+export interface ApplicationPack {
+  overview: string;
+  fitSummary: ApplicationPackFitSummary;
+  whatToExpect: string[];
+  tailoredCv: TailoredCv;
+  coverLetter: string;
+}
+
+export interface ApplicationPackResponse {
+  jobId: string;
+  includeCoverLetter: boolean;
+  generatedAt: number;
+  pack: ApplicationPack;
+  cvPdfUrl: string;
+  coverLetterPdfUrl: string | null;
+}
+
 export interface JobApplication {
   id: string;
   roleTitle: string;
@@ -149,6 +173,12 @@ export interface JobApplication {
   jobSummary: string;
   applyUrl?: string;
   packReady?: boolean;
+  overview?: string;
+  fitSummary?: ApplicationPackFitSummary;
+  whatToExpect?: string[];
+  generatedAt?: number;
+  cvPdfUrl?: string;
+  coverLetterPdfUrl?: string | null;
   emphasizedFromProfile: string[];
   tailoredCv: TailoredCv;
   coverLetter: string;

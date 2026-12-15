@@ -1,6 +1,6 @@
 # Eddie
 
-Eddie is a React app with a FastAPI backend. Phase 1 adds email/password accounts, JWT sessions, and private storage for each user's Master Profile and Work Preferences. Phase 2 adds authenticated PDF upload, server-side text extraction, Gemini profile sorting, and a review-before-save screen. The rest of the app remains in demo mode until its later backend phases.
+Eddie is a React app with a FastAPI backend. Phases 1–5 add account storage, CV sorting, live JSearch results, Groq fit scoring, and on-tap Gemini application packs. Phase 6 deployment remains separate.
 
 ## Run locally
 
@@ -37,6 +37,8 @@ Prerequisites: Node.js and Python 3.10+.
    Phase 3 needs `JSEARCH_API_KEY` in `backend\.env`. Use the RapidAPI key for JSearch, and leave `JSEARCH_API_HOST=jsearch.p.rapidapi.com`. Never put either key in the React app.
 
    Phase 4 needs `GROQ_API_KEY` in `backend\.env`. Leave `GROQ_MODEL=llama-3.1-8b-instant` unless you deliberately want another Groq model. Never put this key in the React app.
+
+   Phase 5 uses the same `GEMINI_API_KEY` as Phase 2. It creates the application pack only after you tap the generate button.
 
    Start FastAPI:
 
@@ -94,6 +96,17 @@ Friendly errors are returned when the key is missing, Gemini is rate-limited, th
 - `GET /api/jobs/feed` reloads the saved score split.
 - Results are stored in `job_records`, so a job is never scored twice.
 - Groq errors and rate limits are shown as friendly messages with no retry loop.
+
+## Phase 5 application packs
+
+- `POST /api/jobs/{job_id}/pack` generates a pack only when the user taps the generate button.
+- Gemini receives the Master Profile, job description, and stored Groq fit notes.
+- Gemini returns an overview, match/gap summary, what to expect, tailored CV, and optional cover letter.
+- The backend creates CV and optional cover-letter PDFs with `reportlab`.
+- `GET /api/jobs/{job_id}/pack` returns the saved pack; a second generate request does not call Gemini again.
+- `PUT /api/jobs/{job_id}/pack` saves user edits and rebuilds the PDF files from that edited pack.
+- `GET /api/jobs/{job_id}/cv.pdf` and `GET /api/jobs/{job_id}/cover-letter.pdf` download saved PDFs.
+- The UI exposes the job link and saved PDFs; it does not send applications.
 
 Run backend tests from the project root:
 

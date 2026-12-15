@@ -3,43 +3,46 @@ import {
   CheckCircle2,
   Clock,
   Pencil,
-  Send,
   Loader2,
   ArrowLeft,
-  AlertCircle,
   Sparkles,
+  Download,
 } from 'lucide-react';
-import { JobApplication, WorkPreferences } from '../types/eddie';
+import { JobApplication } from '../types/eddie';
 
 interface ApplicationsViewProps {
   applications: JobApplication[];
   selectedId: string | null;
   onSelectId: (id: string) => void;
   onUpdateApplication: (updated: JobApplication) => void;
-  onApproveAndSend: (app: JobApplication) => Promise<void>;
-  preferences: WorkPreferences;
-  sentCount: number;
-  onGoToPreferences: () => void;
+  onGeneratePack: (jobId: string, includeCoverLetter: boolean) => Promise<void>;
+  onSavePack: (app: JobApplication) => Promise<void>;
+  onDownloadPdf: (path: string, filename: string) => Promise<void>;
+  isGeneratingPack: boolean;
+  isSavingPack: boolean;
+  packError: string;
 }
 
-type FilterTab = 'all' | 'ready_for_review' | 'sent';
-type DocTab = 'cv' | 'cover-letter';
+type FilterTab = 'all' | 'ready_for_review';
+type DocTab = 'overview' | 'cv' | 'cover-letter';
 
 export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   applications,
   selectedId,
   onSelectId,
   onUpdateApplication,
-  onApproveAndSend,
-  preferences,
-  sentCount,
-  onGoToPreferences,
+  onGeneratePack,
+  onSavePack,
+  onDownloadPdf,
+  isGeneratingPack,
+  isSavingPack,
+  packError,
 }) => {
   const [filter, setFilter] = useState<FilterTab>('all');
-  const [docTab, setDocTab] = useState<DocTab>('cv');
+  const [docTab, setDocTab] = useState<DocTab>('overview');
   const [isEditing, setIsEditing] = useState(false);
-  const [isSending, setIsSending] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [includeCoverLetter, setIncludeCoverLetter] = useState(false);
 
   const filteredApps = applications.filter((app) =>
     filter === 'all' ? true : app.status === filter
@@ -47,27 +50,22 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
 
   const selectedApp =
     filteredApps.find((a) => a.id === selectedId) ?? filteredApps[0] ?? null;
-  const hasPack = selectedApp?.packReady !== false;
+  const hasPack = selectedApp?.packReady === true;
 
   useEffect(() => {
     setIsEditing(false);
+    setDocTab('overview');
   }, [selectedApp?.id]);
 
-  const limitReached = sentCount >= preferences.applicationLimit.count;
-  const periodLabel = preferences.applicationLimit.period === 'day' ? 'today' : 'this hour';
-
-  const handleSendClick = async () => {
-    if (!selectedApp || limitReached || selectedApp.status === 'sent') return;
-    setIsSending(true);
-    try {
-      await onApproveAndSend(selectedApp);
-    } finally {
-      setIsSending(false);
-    }
-  };
-
   const readyCount = applications.filter((a) => a.status === 'ready_for_review').length;
-  const sentTotal = applications.filter((a) => a.status === 'sent').length;
+
+  const handleDoneEditing = async () => {
+    if (!selectedApp) return;
+    if (isEditing) {
+      await onSavePack(selectedApp);
+    }
+    setIsEditing((current) => !current);
+  };
 
   return (
     <div className="max-w-[1220px] mx-auto px-4 sm:px-8 py-6">
@@ -90,7 +88,6 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 [
                   { id: 'all', label: 'All', count: applications.length },
                   { id: 'ready_for_review', label: 'Ready for review', count: readyCount },
-                  { id: 'sent', label: 'Sent', count: sentTotal },
                 ] as const
               ).map((tab) => {
                 const active = filter === tab.id;
@@ -247,76 +244,72 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
 
                   {/* Primary Action Buttons */}
                   <div className="flex items-center gap-2.5 shrink-0">
-                    {!hasPack ? (
-                      selectedApp.applyUrl ? (
-                        <a
-                          href={selectedApp.applyUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] transition-colors whitespace-nowrap"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5 rotate-[135deg]" />
-                          <span>Open job link</span>
-                        </a>
-                      ) : null
-                    ) : selectedApp.status === 'ready_for_review' ? (
-                      <>
+                    {selectedApp.applyUrl && (
+                      <a
+                        href={selectedApp.applyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5 rotate-[135deg]" />
+                        <span>Open job link</span>
+                      </a>
+                    )}
+                    {hasPack && selectedApp.cvPdfUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onDownloadPdf(
+                            selectedApp.cvPdfUrl!,
+                            `eddie-${selectedApp.id}-cv.pdf`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download CV</span>
+                      </button>
+                    )}
+                    {hasPack && selectedApp.coverLetterPdfUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onDownloadPdf(
+                            selectedApp.coverLetterPdfUrl!,
+                            `eddie-${selectedApp.id}-cover-letter.pdf`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download cover letter</span>
+                      </button>
+                    )}
+                    {hasPack && (
                         <button
                           type="button"
-                          onClick={() => setIsEditing((v) => !v)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap cursor-pointer"
+                          onClick={() => void handleDoneEditing()}
+                          disabled={isSavingPack}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>{isEditing ? 'Done editing' : 'Edit'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSendClick}
-                          disabled={isSending || limitReached}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          {isSending ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
-                              <span>Sending…</span>
-                            </>
+                          {isSavingPack ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <>
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Approve & Send</span>
-                            </>
+                            <Pencil className="w-3.5 h-3.5" />
                           )}
+                          <span>
+                            {isSavingPack
+                              ? 'Saving…'
+                              : isEditing
+                                ? 'Save edits'
+                                : 'Edit'}
+                          </span>
                         </button>
-                      </>
-                    ) : (
-                      <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B]/10 dark:bg-[#1B7F7A]/20 text-[#0F5C5B] dark:text-[#4AD2C5] whitespace-nowrap">
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{selectedApp.sentAt || 'Sent'}</span>
-                      </div>
                     )}
                   </div>
                 </div>
 
                 {/* Limit reached notice */}
-                {hasPack && selectedApp.status === 'ready_for_review' && limitReached && (
-                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#C46D28]/10 dark:bg-[#E3944E]/15 px-3.5 py-2.5 text-xs text-[#914E19] dark:text-[#F0B47C]">
-                    <div className="flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span>
-                        You reached your limit of {preferences.applicationLimit.count}{' '}
-                        applications {periodLabel}.
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onGoToPreferences}
-                      className="font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Adjust limit
-                    </button>
-                  </div>
-                )}
-
                 {/* Why Eddie picked this + what he emphasized */}
                 <div className="rounded-xl bg-[#F7F5EE] dark:bg-[#192323] p-4 space-y-2.5 text-xs">
                   <p className="text-[#384444] dark:text-[#CBD6D6] leading-relaxed">
@@ -337,16 +330,57 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 </div>
               </div>
 
+              {packError && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {packError}
+                </p>
+              )}
+
               {!hasPack ? (
-                <div className="rounded-xl border border-dashed border-[#D4CFC2] dark:border-[#2D3C3C] px-5 py-8 text-center space-y-2">
-                  <Sparkles className="w-5 h-5 mx-auto text-[#22D3EE]" />
-                  <p className="text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2]">
-                    Application pack not generated yet
-                  </p>
-                  <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
-                    Eddie has scored this role. A tailored CV and cover letter arrive in Phase 5,
-                    only when you choose to generate one.
-                  </p>
+                <div className="rounded-xl border border-dashed border-[#D4CFC2] dark:border-[#2D3C3C] px-5 py-7 space-y-4">
+                  <div className="text-center space-y-2">
+                    <Sparkles className="w-5 h-5 mx-auto text-[#22D3EE]" />
+                    <p className="text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2]">
+                      Generate an application pack
+                    </p>
+                    <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
+                      Eddie will use your Master Profile, this job description, and the Groq fit
+                      notes. Nothing is generated until you tap.
+                    </p>
+                  </div>
+                  <label className="flex items-center justify-center gap-2 text-xs text-[#4B5858] dark:text-[#A3B1B1]">
+                    <input
+                      type="checkbox"
+                      checked={includeCoverLetter}
+                      onChange={(event) =>
+                        setIncludeCoverLetter(event.target.checked)
+                      }
+                      className="accent-[#0F5C5B]"
+                    />
+                    Include a tailored cover letter PDF
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isGeneratingPack}
+                    onClick={() =>
+                      void onGeneratePack(selectedApp.id, includeCoverLetter)
+                    }
+                    className="mx-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] disabled:opacity-60 transition-colors"
+                  >
+                    {isGeneratingPack ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
+                    )}
+                    <span>
+                      {isGeneratingPack ? 'Building pack…' : 'Generate application pack'}
+                    </span>
+                  </button>
+                  {packError && (
+                    <p role="alert" className="text-xs text-center text-red-600 dark:text-red-400">
+                      {packError}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <>
@@ -360,6 +394,19 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={docTab === 'overview'}
+                    onClick={() => setDocTab('overview')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      docTab === 'overview'
+                        ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                        : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                    }`}
+                  >
+                    Overview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={docTab === 'cv'}
                     onClick={() => setDocTab('cv')}
                     className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
@@ -370,19 +417,21 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                   >
                     Tailored CV
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={docTab === 'cover-letter'}
-                    onClick={() => setDocTab('cover-letter')}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      docTab === 'cover-letter'
-                        ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
-                        : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
-                    }`}
-                  >
-                    Cover Letter
-                  </button>
+                  {selectedApp.coverLetter && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={docTab === 'cover-letter'}
+                      onClick={() => setDocTab('cover-letter')}
+                      className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        docTab === 'cover-letter'
+                          ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                          : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                      }`}
+                    >
+                      Cover Letter
+                    </button>
+                  )}
                 </div>
 
                 <span className="text-[11px] text-[#6E7C7C] dark:text-[#869797]">
@@ -391,7 +440,126 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
               </div>
 
               {/* Document Body */}
-              {docTab === 'cv' ? (
+              {docTab === 'overview' ? (
+                <div className="space-y-6 pt-1">
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                      Overview
+                    </h3>
+                    {isEditing ? (
+                      <textarea
+                        rows={4}
+                        value={selectedApp.overview ?? ''}
+                        onChange={(event) =>
+                          onUpdateApplication({
+                            ...selectedApp,
+                            overview: event.target.value,
+                          })
+                        }
+                        className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3.5 py-2.5 text-sm leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                      />
+                    ) : (
+                      <p className="text-sm leading-relaxed text-[#2B3636] dark:text-[#D5DFDF]">
+                        {selectedApp.overview}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-4 border-t border-[#ECE8DD] dark:border-[#222E2E]">
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                        Matches
+                      </h3>
+                      {isEditing ? (
+                        <textarea
+                          rows={5}
+                          value={(selectedApp.fitSummary?.matches ?? []).join('\n')}
+                          onChange={(event) =>
+                            onUpdateApplication({
+                              ...selectedApp,
+                              fitSummary: {
+                                matches: event.target.value
+                                  .split('\n')
+                                  .map((line) => line.trim())
+                                  .filter(Boolean),
+                                skillGaps:
+                                  selectedApp.fitSummary?.skillGaps ?? [],
+                              },
+                            })
+                          }
+                          className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3 py-2 text-xs leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                        />
+                      ) : (
+                        <ul className="space-y-1 text-xs sm:text-sm text-[#384444] dark:text-[#C5D2D2] list-disc pl-4">
+                          {(selectedApp.fitSummary?.matches ?? []).map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                        Skill gaps
+                      </h3>
+                      {isEditing ? (
+                        <textarea
+                          rows={5}
+                          value={(selectedApp.fitSummary?.skillGaps ?? []).join('\n')}
+                          onChange={(event) =>
+                            onUpdateApplication({
+                              ...selectedApp,
+                              fitSummary: {
+                                matches:
+                                  selectedApp.fitSummary?.matches ?? [],
+                                skillGaps: event.target.value
+                                  .split('\n')
+                                  .map((line) => line.trim())
+                                  .filter(Boolean),
+                              },
+                            })
+                          }
+                          className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3 py-2 text-xs leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                        />
+                      ) : (
+                        <ul className="space-y-1 text-xs sm:text-sm text-[#384444] dark:text-[#C5D2D2] list-disc pl-4">
+                          {(selectedApp.fitSummary?.skillGaps ?? []).map((item) => (
+                            <li key={item}>{item}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-4 border-t border-[#ECE8DD] dark:border-[#222E2E]">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#617070] dark:text-[#8E9E9E]">
+                      What to expect
+                    </h3>
+                    {isEditing ? (
+                      <textarea
+                        rows={5}
+                        value={(selectedApp.whatToExpect ?? []).join('\n')}
+                        onChange={(event) =>
+                          onUpdateApplication({
+                            ...selectedApp,
+                            whatToExpect: event.target.value
+                              .split('\n')
+                              .map((line) => line.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        className="w-full rounded-xl bg-[#FAF9F5] dark:bg-[#111717] border border-[#D4CFC2] dark:border-[#2E3C3C] px-3 py-2 text-xs leading-relaxed text-[#1C2424] dark:text-[#EDF2F2] outline-none"
+                      />
+                    ) : (
+                      <ul className="space-y-1 text-xs sm:text-sm text-[#384444] dark:text-[#C5D2D2] list-disc pl-4">
+                        {(selectedApp.whatToExpect ?? []).map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              ) : docTab === 'cv' ? (
                 <div className="space-y-6 pt-1">
                   {/* Tailored Summary */}
                   <div className="space-y-2">

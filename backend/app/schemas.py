@@ -188,10 +188,55 @@ class FitScore(StrictModel):
         return reason
 
 
+class PackCvItem(StrictModel):
+    title: str
+    subtitle: str = ""
+    bullets: list[str]
+
+
+class PackCvSection(StrictModel):
+    heading: str
+    items: list[PackCvItem]
+
+
+class PackTailoredCv(StrictModel):
+    summary: str
+    skillsOrder: list[str]
+    sections: list[PackCvSection]
+
+
+class PackFitSummary(StrictModel):
+    matches: list[str]
+    skillGaps: list[str]
+
+
+class ApplicationPack(StrictModel):
+    overview: str
+    fitSummary: PackFitSummary
+    whatToExpect: list[str]
+    tailoredCv: PackTailoredCv
+    coverLetter: str = ""
+
+
+class PackGenerateRequest(StrictModel):
+    includeCoverLetter: bool = False
+
+
+class ApplicationPackResponse(StrictModel):
+    jobId: str
+    includeCoverLetter: bool
+    generatedAt: int = Field(ge=0)
+    pack: ApplicationPack
+    cvPdfUrl: str
+    coverLetterPdfUrl: str | None = None
+
+
 class ScoredJob(JobSearchResult):
     fitScore: int = Field(ge=0, le=100)
     fitReason: str
     passes: bool
+    packReady: bool = False
+    applicationPack: ApplicationPack | None = None
 
 
 class JobFeedResponse(StrictModel):

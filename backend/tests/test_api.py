@@ -1,5 +1,6 @@
 import os
 import secrets
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["JWT_SECRET"] = secrets.token_urlsafe(48)
 
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
 from backend.app import main as main_module
 from backend.app import job_search as job_search_module
@@ -17,7 +19,12 @@ from backend.app.model_calls import ModelCallError, extract_cv_profile
 from backend.app.schemas import (
     CvProfileExtraction,
     Direction,
+    ApplicationPack,
     FitScore,
+    PackCvItem,
+    PackCvSection,
+    PackFitSummary,
+    PackTailoredCv,
     OnlinePresence,
     ProfileBasics,
     JobSearchResult,
@@ -504,3 +511,193 @@ def test_groq_model_returns_one_structured_score(monkeypatch):
     assert captured["url"].endswith("/chat/completions")
     assert captured["json"]["response_format"] == {"type": "json_object"}
     assert captured["json"]["messages"][0]["role"] == "system"
+
+
+def test_application_pack_is_generated_once_and_saved(monkeypatch):
+    with TestClient(app) as client:
+        token = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Pack Example",
+                "email": "pack@example.com",
+                "password": "a-strong-password",
+            },
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        preferences = client.get("/api/preferences", headers=headers).json()
+        preferences["rolesWanted"] = ["React Developer"]
+        preferences["preferredSources"] = ["Indeed"]
+        assert client.put(
+            "/api/preferences", headers=headers, json=preferences
+        ).status_code == 200
+
+        monkeypatch.setattr(
+            main_module,
+            "search_jsearch_jobs",
+            lambda **_kwargs: [
+                JobSearchResult(
+                    id="pack-job",
+                    roleTitle="React Developer",
+                    company="Example Co",
+                    location="Remote",
+                    source="Indeed",
+                    compensation="Salary not listed",
+                    foundAt="Recently",
+                    jobSummary="Build React interfaces.",
+                    applyUrl="https://example.com/pack-job",
+                )
+            ],
+        )
+        assert client.post("/api/jobs/search", headers=headers).status_code == 200
+        monkeypatch.setattr(
+            main_module,
+            "score_job_fit",
+            lambda *_args: FitScore(
+                score=82,
+                reason="Strong React overlap.",
+            ),
+        )
+        assert client.post("/api/jobs/score", headers=headers).status_code == 200
+
+        pack = ApplicationPack(
+            overview="A grounded React role.",
+            fitSummary=PackFitSummary(
+                matches=["React experience"],
+                skillGaps=["No listed cloud experience"],
+            ),
+            whatToExpect=["A React interview"],
+            tailoredCv=PackTailoredCv(
+                summary="React developer applying for this role.",
+                skillsOrder=["React", "TypeScript"],
+                sections=[
+                    PackCvSection(
+                        heading="Experience",
+                        items=[
+                            PackCvItem(
+                                title="Frontend work",
+                                subtitle="Example",
+                                bullets=["Built React interfaces."],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            coverLetter="Dear Example Co team,\n\nI would be glad to apply.",
+        )
+        calls = {"count": 0}
+
+        def fake_pack(*_args, **_kwargs):
+            calls["count"] += 1
+            return pack
+
+        monkeypatch.setattr(main_module, "create_application_pack", fake_pack)
+        generated = client.post(
+            "/api/jobs/pack-job/pack",
+            headers=headers,
+            json={"includeCoverLetter": True},
+        )
+        assert generated.status_code == 200
+        body = generated.json()
+        assert body["pack"]["overview"] == "A grounded React role."
+        assert body["includeCoverLetter"] is True
+        assert body["cvPdfUrl"].endswith("/cv.pdf")
+        assert body["coverLetterPdfUrl"].endswith("/cover-letter.pdf")
+        assert calls["count"] == 1
+
+        existing = client.post(
+            "/api/jobs/pack-job/pack",
+            headers=headers,
+            json={"includeCoverLetter": False},
+        )
+        assert existing.status_code == 200
+        assert existing.json()["includeCoverLetter"] is True
+        assert calls["count"] == 1
+
+        cv_response = client.get(
+            "/api/jobs/pack-job/cv.pdf",
+            headers=headers,
+        )
+        assert cv_response.status_code == 200
+        assert cv_response.headers["content-type"].startswith("application/pdf")
+        assert PdfReader(BytesIO(cv_response.content)).pages
+
+        cover_response = client.get(
+            "/api/jobs/pack-job/cover-letter.pdf",
+            headers=headers,
+        )
+        assert cover_response.status_code == 200
+        assert PdfReader(BytesIO(cover_response.content)).pages
+
+        edited = body["pack"]
+        edited["overview"] = "An edited overview."
+        saved = client.put(
+            "/api/jobs/pack-job/pack",
+            headers=headers,
+            json=edited,
+        )
+        assert saved.status_code == 200
+        assert saved.json()["pack"]["overview"] == "An edited overview."
+        assert client.get(
+            "/api/jobs/pack-job/pack",
+            headers=headers,
+        ).json()["pack"]["overview"] == "An edited overview."
+
+
+def test_gemini_application_pack_uses_structured_response(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    captured = {}
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            captured["model"] = model
+            captured["contents"] = contents
+            captured["config"] = config
+            return SimpleNamespace(
+                text="""{
+                  "overview": "A grounded React role.",
+                  "fitSummary": {
+                    "matches": ["React experience"],
+                    "skillGaps": []
+                  },
+                  "whatToExpect": ["A React interview"],
+                  "tailoredCv": {
+                    "summary": "React developer.",
+                    "skillsOrder": ["React"],
+                    "sections": []
+                  },
+                  "coverLetter": "Dear team,"
+                }"""
+            )
+
+    class FakeClient:
+        models = FakeModels()
+
+    def fake_client(*, api_key, http_options):
+        assert api_key == "test-gemini-key"
+        assert http_options.retry_options.attempts == 1
+        return FakeClient()
+
+    monkeypatch.setattr(model_module.genai, "Client", fake_client)
+    result = model_module.create_application_pack(
+        empty_profile("Test User", "test@example.com"),
+        empty_preferences(),
+        JobSearchResult(
+            id="gemini-pack",
+            roleTitle="React Developer",
+            company="Example Co",
+            location="Remote",
+            source="Indeed",
+            compensation="Salary not listed",
+            foundAt="Recently",
+            jobSummary="Build React interfaces.",
+            applyUrl="https://example.com/job",
+        ),
+        fit_score=82,
+        fit_reason="Strong React overlap.",
+        include_cover_letter=True,
+    )
+
+    assert result.overview == "A grounded React role."
+    assert result.coverLetter == "Dear team,"
+    assert captured["config"].response_mime_type == "application/json"
+    assert captured["config"].response_schema is ApplicationPack

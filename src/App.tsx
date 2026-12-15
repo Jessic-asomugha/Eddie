@@ -5,12 +5,12 @@ import {
   INITIAL_WORK_PREFERENCES,
 } from './data/mockProfile';
 import {
-  submitApplication,
-} from './services/eddieService';
-import {
   BackendApiError,
+  downloadPackPdf,
+  generateApplicationPack,
   loadWorkspace,
   loadJobFeed,
+  saveApplicationPack,
   saveWorkspace,
   searchJobs,
   scoreJobs,
@@ -18,6 +18,8 @@ import {
 } from './services/backendApi';
 import {
   JobApplication,
+  ApplicationPack,
+  ApplicationPackResponse,
   JobFeedResponse,
   JobSearchResult,
   MasterProfile,
@@ -41,6 +43,7 @@ interface SearchBannerState {
 }
 
 function toJobApplication(job: ScoredJob): JobApplication {
+  const pack = job.applicationPack;
   return {
     id: job.id,
     roleTitle: job.roleTitle,
@@ -55,14 +58,48 @@ function toJobApplication(job: ScoredJob): JobApplication {
     fitScore: job.fitScore,
     jobSummary: job.jobSummary,
     applyUrl: job.applyUrl,
-    packReady: false,
-    emphasizedFromProfile: [],
-    tailoredCv: {
+    packReady: job.packReady && pack !== null,
+    overview: pack?.overview,
+    fitSummary: pack?.fitSummary,
+    whatToExpect: pack?.whatToExpect,
+    emphasizedFromProfile: pack
+      ? pack.fitSummary.matches.slice(0, 4)
+      : [],
+    tailoredCv: pack?.tailoredCv ?? {
       summary: '',
       skillsOrder: [],
       sections: [],
     },
-    coverLetter: '',
+    coverLetter: pack?.coverLetter ?? '',
+  };
+}
+
+function applyPackResponse(
+  app: JobApplication,
+  response: ApplicationPackResponse
+): JobApplication {
+  return {
+    ...app,
+    packReady: true,
+    overview: response.pack.overview,
+    fitSummary: response.pack.fitSummary,
+    whatToExpect: response.pack.whatToExpect,
+    generatedAt: response.generatedAt,
+    cvPdfUrl: response.cvPdfUrl,
+    coverLetterPdfUrl: response.coverLetterPdfUrl,
+    emphasizedFromProfile: response.pack.fitSummary.matches.slice(0, 4),
+    tailoredCv: response.pack.tailoredCv,
+    coverLetter: response.pack.coverLetter,
+  };
+}
+
+function toApplicationPack(app: JobApplication): ApplicationPack {
+  return {
+    overview: app.overview ?? '',
+    fitSummary: app.fitSummary ?? { matches: [], skillGaps: [] },
+    whatToExpect: app.whatToExpect ?? [],
+    tailoredCv: app.tailoredCv,
+    coverLetter: app.coverLetter,
   };
 }
 
@@ -131,6 +168,9 @@ export default function App() {
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
 
   const [isSearching, setIsSearching] = useState(false);
+  const [isGeneratingPack, setIsGeneratingPack] = useState(false);
+  const [isSavingPack, setIsSavingPack] = useState(false);
+  const [packError, setPackError] = useState('');
   const [searchBanner, setSearchBanner] = useState<SearchBannerState | null>(null);
   const [searchResults, setSearchResults] = useState<JobSearchResult[]>([]);
 
@@ -336,11 +376,81 @@ export default function App() {
     );
   };
 
-  const handleApproveAndSend = async (app: JobApplication) => {
-    const submitted = await submitApplication(app);
-    setApplications((prev) =>
-      prev.map((item) => (item.id === submitted.id ? submitted : item))
-    );
+  const handleGeneratePack = async (
+    jobId: string,
+    includeCoverLetter: boolean
+  ) => {
+    if (!authToken || isGeneratingPack) return;
+    setIsGeneratingPack(true);
+    setPackError('');
+    try {
+      const response = await generateApplicationPack(
+        authToken,
+        jobId,
+        includeCoverLetter
+      );
+      setApplications((previous) =>
+        previous.map((app) =>
+          app.id === jobId ? applyPackResponse(app, response) : app
+        )
+      );
+    } catch (error) {
+      setPackError(
+        error instanceof Error
+          ? error.message
+          : 'Eddie couldn’t generate this application pack. Please try again.'
+      );
+    } finally {
+      setIsGeneratingPack(false);
+    }
+  };
+
+  const handleSavePack = async (app: JobApplication) => {
+    if (!authToken || isSavingPack) return;
+    setIsSavingPack(true);
+    setPackError('');
+    try {
+      const response = await saveApplicationPack(
+        authToken,
+        app.id,
+        toApplicationPack(app)
+      );
+      setApplications((previous) =>
+        previous.map((item) =>
+          item.id === app.id ? applyPackResponse(item, response) : item
+        )
+      );
+    } catch (error) {
+      setPackError(
+        error instanceof Error
+          ? error.message
+          : 'Eddie couldn’t save your application pack edits.'
+      );
+    } finally {
+      setIsSavingPack(false);
+    }
+  };
+
+  const handleDownloadPdf = async (path: string, filename: string) => {
+    if (!authToken) return;
+    setPackError('');
+    try {
+      const blob = await downloadPackPdf(authToken, path);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setPackError(
+        error instanceof Error
+          ? error.message
+          : 'Eddie couldn’t download this PDF.'
+      );
+    }
   };
 
   const handleMarkAppliedManually = (jobId: string) => {
@@ -557,10 +667,12 @@ export default function App() {
               selectedId={selectedAppId}
               onSelectId={setSelectedAppId}
               onUpdateApplication={handleUpdateApplication}
-              onApproveAndSend={handleApproveAndSend}
-              preferences={preferences}
-              sentCount={sentCount}
-              onGoToPreferences={() => setActiveScreen('work-preferences')}
+              onGeneratePack={handleGeneratePack}
+              onSavePack={handleSavePack}
+              onDownloadPdf={handleDownloadPdf}
+              isGeneratingPack={isGeneratingPack}
+              isSavingPack={isSavingPack}
+              packError={packError}
             />
           )}
 

@@ -1,11 +1,12 @@
 import os
 import time
+import re
 from io import BytesIO
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
@@ -15,8 +16,17 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from .database import Base, SessionLocal, engine
-from .models import JobRecord, SearchUsage, User, UserPreferences, UserProfile
+from .models import (
+    ApplicationPackRecord,
+    JobRecord,
+    SearchUsage,
+    User,
+    UserPreferences,
+    UserProfile,
+)
 from .schemas import (
+    ApplicationPack,
+    ApplicationPackResponse,
     LoginRequest,
     CvParseDiff,
     CvProfileExtraction,
@@ -24,6 +34,7 @@ from .schemas import (
     JobSearchResponse,
     JobSearchResult,
     MasterProfile,
+    PackGenerateRequest,
     RegisterRequest,
     ScoredJob,
     TokenResponse,
@@ -37,9 +48,11 @@ from .schemas import (
 from .job_search import JobSearchError, search_jsearch_jobs
 from .model_calls import (
     ModelCallError,
+    create_application_pack,
     extract_cv_profile,
     score_job_fit,
 )
+from .pdfs import create_cover_letter_pdf, create_cv_pdf
 from .security import (
     create_access_token,
     decode_access_token,
@@ -327,7 +340,10 @@ def search_jobs(
     )
 
 
-def _to_scored_job(record: JobRecord) -> ScoredJob:
+def _to_scored_job(
+    record: JobRecord,
+    pack_record: ApplicationPackRecord | None,
+) -> ScoredJob:
     if (
         record.fit_score is None
         or record.fit_reason is None
@@ -338,11 +354,18 @@ def _to_scored_job(record: JobRecord) -> ScoredJob:
             detail="A scored job is missing its fit result. Please try again.",
         )
     job = JobSearchResult.model_validate(record.data)
+    application_pack = (
+        ApplicationPack.model_validate(pack_record.data)
+        if pack_record is not None
+        else None
+    )
     return ScoredJob(
         **job.model_dump(mode="json"),
         fitScore=record.fit_score,
         fitReason=record.fit_reason,
         passes=record.passes,
+        packReady=pack_record is not None,
+        applicationPack=application_pack,
     )
 
 
@@ -355,7 +378,16 @@ def _read_job_feed(user_id: str, db: Session) -> JobFeedResponse:
         )
         .order_by(JobRecord.scored_at.desc(), JobRecord.id.desc())
     ).all()
-    scored_jobs = [_to_scored_job(record) for record in records]
+    pack_records = db.scalars(
+        select(ApplicationPackRecord).where(
+            ApplicationPackRecord.user_id == user_id
+        )
+    ).all()
+    pack_by_job = {pack.job_id: pack for pack in pack_records}
+    scored_jobs = [
+        _to_scored_job(record, pack_by_job.get(record.external_id))
+        for record in records
+    ]
     return JobFeedResponse(
         applications=[job for job in scored_jobs if job.passes],
         secondLook=[job for job in scored_jobs if not job.passes],
@@ -403,6 +435,197 @@ def score_jobs(
         db.commit()
 
     return _read_job_feed(user.id, db)
+
+
+def _pack_response(
+    job_id: str,
+    record: ApplicationPackRecord,
+) -> ApplicationPackResponse:
+    safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    return ApplicationPackResponse(
+        jobId=job_id,
+        includeCoverLetter=record.include_cover_letter,
+        generatedAt=record.generated_at,
+        pack=ApplicationPack.model_validate(record.data),
+        cvPdfUrl=f"/api/jobs/{safe_job_id}/cv.pdf",
+        coverLetterPdfUrl=(
+            f"/api/jobs/{safe_job_id}/cover-letter.pdf"
+            if record.include_cover_letter
+            else None
+        ),
+    )
+
+
+def _get_owned_job_record(
+    job_id: str,
+    user_id: str,
+    db: Session,
+) -> JobRecord:
+    record = db.scalar(
+        select(JobRecord).where(
+            JobRecord.user_id == user_id,
+            JobRecord.external_id == job_id,
+        )
+    )
+    if record is None or not record.passes:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This fitting job could not be found.",
+        )
+    return record
+
+
+def _get_owned_pack_record(
+    job_id: str,
+    user_id: str,
+    db: Session,
+) -> ApplicationPackRecord:
+    record = db.scalar(
+        select(ApplicationPackRecord).where(
+            ApplicationPackRecord.user_id == user_id,
+            ApplicationPackRecord.job_id == job_id,
+        )
+    )
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No application pack has been generated for this job yet.",
+        )
+    return record
+
+
+@app.post("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+def generate_application_pack(
+    job_id: str,
+    payload: PackGenerateRequest,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> ApplicationPackResponse:
+    existing = db.scalar(
+        select(ApplicationPackRecord).where(
+            ApplicationPackRecord.user_id == user.id,
+            ApplicationPackRecord.job_id == job_id,
+        )
+    )
+    if existing is not None:
+        return _pack_response(job_id, existing)
+
+    job_record = _get_owned_job_record(job_id, user.id, db)
+    profile = MasterProfile.model_validate(user.profile.data)
+    preferences = WorkPreferences.model_validate(user.preferences.data)
+    job = JobSearchResult.model_validate(job_record.data)
+    if job_record.fit_score is None or job_record.fit_reason is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This job has not been scored yet.",
+        )
+
+    try:
+        pack = create_application_pack(
+            profile=profile,
+            preferences=preferences,
+            job=job,
+            fit_score=job_record.fit_score,
+            fit_reason=job_record.fit_reason,
+            include_cover_letter=payload.includeCoverLetter,
+        )
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    cv_pdf = create_cv_pdf(profile, job, pack)
+    cover_letter_pdf = (
+        create_cover_letter_pdf(profile, job, pack)
+        if payload.includeCoverLetter and pack.coverLetter
+        else None
+    )
+    record = ApplicationPackRecord(
+        user_id=user.id,
+        job_id=job_id,
+        data=pack.model_dump(mode="json"),
+        include_cover_letter=payload.includeCoverLetter,
+        cv_pdf=cv_pdf,
+        cover_letter_pdf=cover_letter_pdf,
+        generated_at=int(time.time()),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return _pack_response(job_id, record)
+
+
+@app.get("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+def read_application_pack(
+    job_id: str,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> ApplicationPackResponse:
+    record = _get_owned_pack_record(job_id, user.id, db)
+    return _pack_response(job_id, record)
+
+
+@app.put("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+def save_application_pack(
+    job_id: str,
+    payload: ApplicationPack,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> ApplicationPackResponse:
+    job_record = _get_owned_job_record(job_id, user.id, db)
+    record = _get_owned_pack_record(job_id, user.id, db)
+    profile = MasterProfile.model_validate(user.profile.data)
+    job = JobSearchResult.model_validate(job_record.data)
+
+    record.data = payload.model_dump(mode="json")
+    record.cv_pdf = create_cv_pdf(profile, job, payload)
+    record.cover_letter_pdf = (
+        create_cover_letter_pdf(profile, job, payload)
+        if record.include_cover_letter and payload.coverLetter
+        else None
+    )
+    db.commit()
+    db.refresh(record)
+    return _pack_response(job_id, record)
+
+
+@app.get("/api/jobs/{job_id}/cv.pdf")
+def download_cv_pdf(
+    job_id: str,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> Response:
+    record = _get_owned_pack_record(job_id, user.id, db)
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    return Response(
+        content=record.cv_pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="eddie-{safe_name}-cv.pdf"'
+        },
+    )
+
+
+@app.get("/api/jobs/{job_id}/cover-letter.pdf")
+def download_cover_letter_pdf(
+    job_id: str,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> Response:
+    record = _get_owned_pack_record(job_id, user.id, db)
+    if record.cover_letter_pdf is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="A cover letter was not requested for this application pack.",
+        )
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    return Response(
+        content=record.cover_letter_pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="eddie-{safe_name}-cover-letter.pdf"'
+            )
+        },
+    )
 
 
 def extract_pdf_text(pdf_bytes: bytes) -> str:
