@@ -1,42 +1,79 @@
 import os
-import time
 import re
-from io import BytesIO
+import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pypdf import PdfReader
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from .database import Base, SessionLocal, engine
+from .cv_merge import merge_cv_extraction
+from .database import SessionLocal, engine
+from .grounding import check_cover_letter_grounding, check_pack_grounding
+from .job_search import (
+    JobSearchError,
+    fetch_job_description,
+    search_country,
+    search_jsearch_jobs,
+)
+from .logging_setup import configure_logging, get_logger, log_settings_report
+from .migrate import run_migrations
+from .model_calls import (
+    ModelCallError,
+    create_application_pack,
+    create_cover_letter,
+    extract_cv_profile,
+    score_job_fit,
+)
 from .models import (
     ApplicationPackRecord,
     JobRecord,
+    PackUsage,
     SearchUsage,
     User,
     UserPreferences,
     UserProfile,
 )
+from .pdfs import create_cover_letter_pdf, create_cv_pdf
+from .rate_limit import auth_ip_limiter, failed_login_limiter
+from .tailoring import build_pack
 from .schemas import (
     ApplicationPack,
     ApplicationPackResponse,
-    LoginRequest,
     CvParseDiff,
-    CvProfileExtraction,
     JobFeedResponse,
     JobSearchResponse,
-    JobSearchResult,
+    LoginRequest,
     MasterProfile,
     PackGenerateRequest,
     RegisterRequest,
     ScoredJob,
+    StoredJob,
     TokenResponse,
     UserResponse,
     WorkPreferences,
@@ -45,14 +82,6 @@ from .schemas import (
     empty_preferences,
     empty_profile,
 )
-from .job_search import JobSearchError, search_jsearch_jobs
-from .model_calls import (
-    ModelCallError,
-    create_application_pack,
-    extract_cv_profile,
-    score_job_fit,
-)
-from .pdfs import create_cover_letter_pdf, create_cv_pdf
 from .security import (
     create_access_token,
     decode_access_token,
@@ -62,13 +91,75 @@ from .security import (
 )
 
 
+configure_logging()
+log = get_logger("api")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    log_settings_report()
+    try:
+        run_migrations(engine)
+    except Exception:
+        log.exception("Database migrations failed at startup")
+        raise
+    log.info("Database is up to date; Eddie API is ready")
     yield
 
 
 app = FastAPI(title="Eddie API", version="1.0.0", lifespan=lifespan)
+
+
+def _user_label(request: Request) -> str:
+    return getattr(request.state, "user_id", None) or "anonymous"
+
+
+class UnhandledErrorMiddleware(BaseHTTPMiddleware):
+    """Log anything no route handled and return a safe message.
+
+    Added before CORSMiddleware so CORS stays the outer layer and the browser
+    can still read this response.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            log.exception(
+                "Unhandled error on %s %s (user %s)",
+                request.method, request.url.path, _user_label(request),
+            )
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "Something went wrong on Eddie’s side. Please try again."},
+            )
+
+
+app.add_middleware(UnhandledErrorMiddleware)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def log_http_exception(request: Request, exc: StarletteHTTPException):
+    level = log.warning if exc.status_code >= 429 else log.info
+    level(
+        "HTTP %s on %s %s (user %s): %s",
+        exc.status_code, request.method, request.url.path, _user_label(request), exc.detail,
+    )
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def log_validation_error(request: Request, exc: RequestValidationError):
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in error.get('loc', ()))}: {error.get('msg')}"
+        for error in exc.errors()[:10]
+    )
+    log.info(
+        "HTTP 422 on %s %s (user %s): %s",
+        request.method, request.url.path, _user_label(request), problems,
+    )
+    return await request_validation_exception_handler(request, exc)
+
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
@@ -89,6 +180,8 @@ MAX_CV_BYTES = 5 * 1024 * 1024
 MAX_CV_PAGES = 25
 MAX_CV_TEXT_CHARS = 60_000
 FIT_SCORE_PASS_THRESHOLD = 70
+SCORE_BATCH_SIZE = 10
+MAX_ROLES_PER_SEARCH = 2
 
 
 def get_db() -> Iterator[Session]:
@@ -100,6 +193,7 @@ def get_db() -> Iterator[Session]:
 
 
 def get_current_user(
+    request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(bearer_scheme)
     ],
@@ -119,11 +213,30 @@ def get_current_user(
             detail="Your session is invalid or has expired. Please sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    request.state.user_id = user.id
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 DatabaseSession = Annotated[Session, Depends(get_db)]
+
+
+def _period_seconds(period: str) -> int:
+    return 3600 if period == "hour" else 86400
+
+
+def _too_many_attempts() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many sign-in attempts. Please wait a few minutes and try again.",
+    )
+
+
+def _throttle_auth_request(request: Request) -> None:
+    client_ip = request.client.host if request.client else "unknown"
+    if not auth_ip_limiter.hit(client_ip):
+        log.warning("Auth throttle: too many requests from IP %s", client_ip)
+        raise _too_many_attempts()
 
 
 @app.get("/api/health")
@@ -136,7 +249,12 @@ def health_check() -> dict[str, str]:
     response_model=TokenResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def register(payload: RegisterRequest, db: DatabaseSession) -> TokenResponse:
+def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: DatabaseSession,
+) -> TokenResponse:
+    _throttle_auth_request(request)
     ensure_auth_configured()
     email = str(payload.email).strip().lower()
     if db.scalar(select(User).where(User.email == email)):
@@ -155,6 +273,7 @@ def register(payload: RegisterRequest, db: DatabaseSession) -> TokenResponse:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        log.info("Register: duplicate account rejected by the database: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
@@ -164,15 +283,25 @@ def register(payload: RegisterRequest, db: DatabaseSession) -> TokenResponse:
 
 
 @app.post("/api/auth/login", response_model=TokenResponse)
-def login(payload: LoginRequest, db: DatabaseSession) -> TokenResponse:
+def login(
+    payload: LoginRequest,
+    request: Request,
+    db: DatabaseSession,
+) -> TokenResponse:
+    _throttle_auth_request(request)
     email = str(payload.email).strip().lower()
+    if failed_login_limiter.is_blocked(email):
+        log.warning("Auth throttle: login locked after repeated failures for one account")
+        raise _too_many_attempts()
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
+        failed_login_limiter.hit(email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email or password is incorrect.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    failed_login_limiter.clear(email)
     return TokenResponse(access_token=create_access_token(user.id))
 
 
@@ -262,6 +391,26 @@ def save_preferences(
     return payload
 
 
+def _searches_used(
+    user_id: str, preferences: WorkPreferences, db: Session, now: int
+) -> int:
+    return db.scalar(
+        select(func.count())
+        .select_from(SearchUsage)
+        .where(
+            SearchUsage.user_id == user_id,
+            SearchUsage.searched_at
+            >= now - _period_seconds(preferences.searchLimit.period),
+        )
+    ) or 0
+
+
+def _record_search_usage(db: Session, user_id: str, requests: int, now: int) -> None:
+    db.add_all(
+        [SearchUsage(user_id=user_id, searched_at=now) for _ in range(requests)]
+    )
+
+
 @app.post("/api/jobs/search", response_model=JobSearchResponse)
 def search_jobs(
     user: CurrentUser,
@@ -275,68 +424,86 @@ def search_jobs(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Add at least one role you want before Eddie searches.",
         )
-    if not preferences.preferredSources:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Choose at least one job source before Eddie searches.",
-        )
-
-    period_seconds = (
-        3600 if preferences.searchLimit.period == "hour" else 86400
-    )
     now = int(time.time())
-    searches_used = db.scalar(
-        select(func.count())
-        .select_from(SearchUsage)
-        .where(
-            SearchUsage.user_id == user.id,
-            SearchUsage.searched_at >= now - period_seconds,
-        )
-    ) or 0
-    if searches_used >= preferences.searchLimit.count:
+    searches_used = _searches_used(user.id, preferences, db, now)
+    remaining = preferences.searchLimit.count - searches_used
+    if remaining <= 0:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Your search limit is {preferences.searchLimit.count} per "
             f"{preferences.searchLimit.period}. Try again when the period resets.",
         )
 
+    wanted_requests = min(MAX_ROLES_PER_SEARCH, len(preferences.rolesWanted))
+    max_requests = min(wanted_requests, remaining)
     try:
-        jobs = search_jsearch_jobs(
+        outcome = search_jsearch_jobs(
             roles=preferences.rolesWanted,
             profile_location=profile.location,
             preferred_sources=preferences.preferredSources,
+            filters=preferences.searchFilters,
+            max_requests=max_requests,
         )
     except JobSearchError as exc:
+        if exc.requests_made:
+            _record_search_usage(db, user.id, exc.requests_made, now)
+            db.commit()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    jobs = outcome.jobs
+    new_count = 0
     if jobs:
-        external_ids = [job.id for job in jobs]
-        existing_records = db.scalars(
-            select(JobRecord).where(
-                JobRecord.user_id == user.id,
-                JobRecord.external_id.in_(external_ids),
-            )
-        ).all()
-        existing_ids = {record.external_id for record in existing_records}
-        db.add_all(
-            [
-                JobRecord(
-                    user_id=user.id,
-                    external_id=job.id,
-                    data=job.model_dump(mode="json"),
+        existing_records = {
+            record.external_id: record
+            for record in db.scalars(
+                select(JobRecord).where(
+                    JobRecord.user_id == user.id,
+                    JobRecord.external_id.in_([job.id for job in jobs]),
                 )
-                for job in jobs
-                if job.id not in existing_ids
-            ]
-        )
+            ).all()
+        }
+        for job in jobs:
+            record = existing_records.get(job.id)
+            if record is None:
+                db.add(
+                    JobRecord(
+                        user_id=user.id,
+                        external_id=job.id,
+                        data=job.model_dump(mode="json"),
+                    )
+                )
+                new_count += 1
+            elif job.description and not StoredJob.model_validate(record.data).description:
+                record.data = {**record.data, "description": job.description}
 
-    db.add(SearchUsage(user_id=user.id, searched_at=now))
+    _record_search_usage(db, user.id, outcome.requests_made, now)
     db.commit()
+
+    notices = [outcome.notice] if outcome.notice else []
+    if max_requests < wanted_requests:
+        notices.append(
+            "Eddie searched only your first role so this search stays within "
+            "your search limit."
+        )
     return JobSearchResponse(
-        jobs=jobs,
+        jobs=[job.public() for job in jobs],
+        newCount=new_count,
         searchedSources=preferences.preferredSources,
-        searchesUsed=searches_used + 1,
+        searchesUsed=searches_used + outcome.requests_made,
         searchesLimit=preferences.searchLimit.count,
+        notice=" ".join(notices) or None,
+    )
+
+
+def _quoted(job_id: str) -> str:
+    return quote(job_id, safe="")
+
+
+def _pdf_urls(job_id: str, pack_record: ApplicationPackRecord) -> tuple[str, str | None]:
+    base = f"/api/jobs/{_quoted(job_id)}"
+    return (
+        f"{base}/cv.pdf",
+        f"{base}/cover-letter.pdf" if pack_record.cover_letter_pdf is not None else None,
     )
 
 
@@ -353,23 +520,35 @@ def _to_scored_job(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="A scored job is missing its fit result. Please try again.",
         )
-    job = JobSearchResult.model_validate(record.data)
-    application_pack = (
-        ApplicationPack.model_validate(pack_record.data)
-        if pack_record is not None
-        else None
-    )
+    job = StoredJob.model_validate(record.data).public()
+    pack_fields: dict = {}
+    if pack_record is not None:
+        cv_url, letter_url = _pdf_urls(record.external_id, pack_record)
+        pack_fields = {
+            "packReady": True,
+            "applicationPack": ApplicationPack.model_validate(pack_record.data),
+            "cvPdfUrl": cv_url,
+            "coverLetterPdfUrl": letter_url,
+            "reviewNotes": pack_record.review_notes or [],
+        }
     return ScoredJob(
         **job.model_dump(mode="json"),
         fitScore=record.fit_score,
         fitReason=record.fit_reason,
         passes=record.passes,
-        packReady=pack_record is not None,
-        applicationPack=application_pack,
+        **pack_fields,
     )
 
 
-def _read_job_feed(user_id: str, db: Session) -> JobFeedResponse:
+def _count_unscored(user_id: str, db: Session) -> int:
+    return db.scalar(
+        select(func.count())
+        .select_from(JobRecord)
+        .where(JobRecord.user_id == user_id, JobRecord.scored_at.is_(None))
+    ) or 0
+
+
+def _read_job_feed(user_id: str, db: Session, **extra) -> JobFeedResponse:
     records = db.scalars(
         select(JobRecord)
         .where(
@@ -388,9 +567,12 @@ def _read_job_feed(user_id: str, db: Session) -> JobFeedResponse:
         _to_scored_job(record, pack_by_job.get(record.external_id))
         for record in records
     ]
+    # A Second Look job the user chose to tailor moves into Applications.
     return JobFeedResponse(
-        applications=[job for job in scored_jobs if job.passes],
-        secondLook=[job for job in scored_jobs if not job.passes],
+        applications=[job for job in scored_jobs if job.passes or job.packReady],
+        secondLook=[job for job in scored_jobs if not job.passes and not job.packReady],
+        remainingToScore=_count_unscored(user_id, db),
+        **extra,
     )
 
 
@@ -416,47 +598,56 @@ def score_jobs(
             JobRecord.scored_at.is_(None),
         )
         .order_by(JobRecord.id)
+        .limit(SCORE_BATCH_SIZE)
     ).all()
 
+    scored_now = 0
+    notice = None
     for record in records:
-        job = JobSearchResult.model_validate(record.data)
+        job = StoredJob.model_validate(record.data)
         try:
             result = score_job_fit(profile, preferences, job)
         except ModelCallError as exc:
-            raise HTTPException(
-                status_code=exc.status_code,
-                detail=str(exc),
-            ) from exc
+            if scored_now == 0:
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail=str(exc),
+                ) from exc
+            notice = (
+                f"Eddie scored {scored_now} "
+                f"{'job' if scored_now == 1 else 'jobs'} before stopping: {exc}"
+            )
+            break
 
         record.fit_score = result.score
         record.fit_reason = result.reason
         record.passes = result.score >= FIT_SCORE_PASS_THRESHOLD
         record.scored_at = int(time.time())
         db.commit()
+        scored_now += 1
 
-    return _read_job_feed(user.id, db)
+    return _read_job_feed(user.id, db, scoredNow=scored_now, notice=notice)
 
 
 def _pack_response(
     job_id: str,
     record: ApplicationPackRecord,
+    notice: str | None = None,
 ) -> ApplicationPackResponse:
-    safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    cv_url, letter_url = _pdf_urls(job_id, record)
     return ApplicationPackResponse(
         jobId=job_id,
-        includeCoverLetter=record.include_cover_letter,
+        includeCoverLetter=record.cover_letter_pdf is not None,
         generatedAt=record.generated_at,
         pack=ApplicationPack.model_validate(record.data),
-        cvPdfUrl=f"/api/jobs/{safe_job_id}/cv.pdf",
-        coverLetterPdfUrl=(
-            f"/api/jobs/{safe_job_id}/cover-letter.pdf"
-            if record.include_cover_letter
-            else None
-        ),
+        cvPdfUrl=cv_url,
+        coverLetterPdfUrl=letter_url,
+        reviewNotes=record.review_notes or [],
+        notice=notice,
     )
 
 
-def _get_owned_job_record(
+def _get_scored_job_record(
     job_id: str,
     user_id: str,
     db: Session,
@@ -467,12 +658,30 @@ def _get_owned_job_record(
             JobRecord.external_id == job_id,
         )
     )
-    if record is None or not record.passes:
+    if record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="This fitting job could not be found.",
+            detail="This job could not be found.",
+        )
+    if record.fit_score is None or record.fit_reason is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This job has not been scored yet.",
         )
     return record
+
+
+def _find_pack_record(
+    job_id: str,
+    user_id: str,
+    db: Session,
+) -> ApplicationPackRecord | None:
+    return db.scalar(
+        select(ApplicationPackRecord).where(
+            ApplicationPackRecord.user_id == user_id,
+            ApplicationPackRecord.job_id == job_id,
+        )
+    )
 
 
 def _get_owned_pack_record(
@@ -480,12 +689,7 @@ def _get_owned_pack_record(
     user_id: str,
     db: Session,
 ) -> ApplicationPackRecord:
-    record = db.scalar(
-        select(ApplicationPackRecord).where(
-            ApplicationPackRecord.user_id == user_id,
-            ApplicationPackRecord.job_id == job_id,
-        )
-    )
+    record = _find_pack_record(job_id, user_id, db)
     if record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -494,66 +698,204 @@ def _get_owned_pack_record(
     return record
 
 
-@app.post("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+def _enforce_application_limit(
+    user_id: str,
+    preferences: WorkPreferences,
+    db: Session,
+    now: int,
+) -> None:
+    limit = preferences.applicationLimit
+    used = db.scalar(
+        select(func.count())
+        .select_from(PackUsage)
+        .where(
+            PackUsage.user_id == user_id,
+            PackUsage.generated_at >= now - _period_seconds(limit.period),
+        )
+    ) or 0
+    if used >= limit.count:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Your application limit is {limit.count} "
+            f"{'pack' if limit.count == 1 else 'packs'} per {limit.period}. "
+            "Try again when the period resets, or raise the limit in Work Preferences.",
+        )
+
+
+def _pdf_failure(document: str, job_id: str, exc: Exception) -> HTTPException:
+    log.error(
+        "PDF build failed for the %s of job %s: %s",
+        document, job_id[:40], type(exc).__name__, exc_info=exc,
+    )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"Eddie couldn’t build the {document} PDF. Please try again.",
+    )
+
+
+def _build_pdfs(
+    profile: MasterProfile,
+    job: StoredJob,
+    pack: ApplicationPack,
+    include_letter: bool,
+) -> tuple[bytes, bytes | None]:
+    try:
+        cv_pdf = create_cv_pdf(profile, job, pack)
+    except Exception as exc:
+        raise _pdf_failure("CV", job.id, exc) from exc
+    if not include_letter:
+        return cv_pdf, None
+    try:
+        return cv_pdf, create_cover_letter_pdf(profile, job, pack)
+    except Exception as exc:
+        raise _pdf_failure("cover letter", job.id, exc) from exc
+
+
+def _job_for_pack(
+    job_record: JobRecord,
+    user: User,
+    profile: MasterProfile,
+    preferences: WorkPreferences,
+    db: Session,
+) -> StoredJob:
+    """The stored job, with its full description fetched once if it was saved
+    before full descriptions were kept. The fetch counts as one search."""
+    job = StoredJob.model_validate(job_record.data)
+    if job.description.strip() or not os.getenv("JSEARCH_API_KEY", "").strip():
+        return job
+    now = int(time.time())
+    if _searches_used(user.id, preferences, db, now) >= preferences.searchLimit.count:
+        log.info(
+            "Using the stored summary for job %s: search limit reached, details not fetched",
+            job.id[:40],
+        )
+        return job
+    description = fetch_job_description(
+        job.id, search_country(profile.location, preferences.searchFilters)
+    )
+    _record_search_usage(db, user.id, 1, now)
+    if description:
+        job.description = description
+        job_record.data = {**job_record.data, "description": description}
+    db.commit()
+    return job
+
+
+def _add_cover_letter(
+    job_id: str,
+    record: ApplicationPackRecord,
+    user: User,
+    db: Session,
+) -> ApplicationPackResponse:
+    job_record = _get_scored_job_record(job_id, user.id, db)
+    profile = MasterProfile.model_validate(user.profile.data)
+    preferences = WorkPreferences.model_validate(user.preferences.data)
+    job = _job_for_pack(job_record, user, profile, preferences, db)
+    pack = ApplicationPack.model_validate(record.data)
+    try:
+        letter = create_cover_letter(profile, job, pack)
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if not letter:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Gemini returned an empty cover letter. Please try again.",
+        )
+
+    pack = pack.model_copy(update={"coverLetter": letter})
+    try:
+        cover_letter_pdf = create_cover_letter_pdf(profile, job, pack)
+    except Exception as exc:
+        raise _pdf_failure("cover letter", job_id, exc) from exc
+    record.data = pack.model_dump(mode="json")
+    record.include_cover_letter = True
+    record.cover_letter_pdf = cover_letter_pdf
+    record.review_notes = [
+        note for note in (record.review_notes or [])
+        if not note.startswith("Check the cover letter")
+    ] + check_cover_letter_grounding(letter, profile, job.full_description())
+    db.commit()
+    db.refresh(record)
+    return _pack_response(job_id, record)
+
+
+@app.post("/api/jobs/{job_id:path}/pack", response_model=ApplicationPackResponse)
 def generate_application_pack(
     job_id: str,
     payload: PackGenerateRequest,
     user: CurrentUser,
     db: DatabaseSession,
 ) -> ApplicationPackResponse:
-    existing = db.scalar(
-        select(ApplicationPackRecord).where(
-            ApplicationPackRecord.user_id == user.id,
-            ApplicationPackRecord.job_id == job_id,
-        )
-    )
-    if existing is not None:
+    existing = _find_pack_record(job_id, user.id, db)
+    if existing is not None and not payload.regenerate:
+        if payload.includeCoverLetter and existing.cover_letter_pdf is None:
+            return _add_cover_letter(job_id, existing, user, db)
         return _pack_response(job_id, existing)
 
-    job_record = _get_owned_job_record(job_id, user.id, db)
+    job_record = _get_scored_job_record(job_id, user.id, db)
     profile = MasterProfile.model_validate(user.profile.data)
     preferences = WorkPreferences.model_validate(user.preferences.data)
-    job = JobSearchResult.model_validate(job_record.data)
-    if job_record.fit_score is None or job_record.fit_reason is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This job has not been scored yet.",
-        )
+    now = int(time.time())
+    _enforce_application_limit(user.id, preferences, db, now)
+    job = _job_for_pack(job_record, user, profile, preferences, db)
 
+    include_letter = payload.includeCoverLetter or (
+        existing is not None and existing.cover_letter_pdf is not None
+    )
     try:
-        pack = create_application_pack(
+        draft = create_application_pack(
             profile=profile,
             preferences=preferences,
             job=job,
             fit_score=job_record.fit_score,
             fit_reason=job_record.fit_reason,
-            include_cover_letter=payload.includeCoverLetter,
+            include_cover_letter=include_letter,
         )
     except ModelCallError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    cv_pdf = create_cv_pdf(profile, job, pack)
-    cover_letter_pdf = (
-        create_cover_letter_pdf(profile, job, pack)
-        if payload.includeCoverLetter and pack.coverLetter
-        else None
+    if not include_letter:
+        draft = draft.model_copy(update={"coverLetter": ""})
+    pack, build_notes = build_pack(draft, profile)
+    pack, check_notes = check_pack_grounding(pack, profile, job.full_description())
+    review_notes = build_notes + check_notes
+
+    notice = None
+    if include_letter and not pack.coverLetter.strip():
+        notice = (
+            "Gemini did not write a cover letter this time. "
+            "Tap “Add cover letter” to try again."
+        )
+
+    cv_pdf, cover_letter_pdf = _build_pdfs(
+        profile, job, pack, include_letter=bool(pack.coverLetter.strip())
     )
-    record = ApplicationPackRecord(
-        user_id=user.id,
-        job_id=job_id,
-        data=pack.model_dump(mode="json"),
-        include_cover_letter=payload.includeCoverLetter,
-        cv_pdf=cv_pdf,
-        cover_letter_pdf=cover_letter_pdf,
-        generated_at=int(time.time()),
-    )
-    db.add(record)
-    db.commit()
+
+    record = existing or ApplicationPackRecord(user_id=user.id, job_id=job_id)
+    record.data = pack.model_dump(mode="json")
+    record.include_cover_letter = cover_letter_pdf is not None
+    record.cv_pdf = cv_pdf
+    record.cover_letter_pdf = cover_letter_pdf
+    record.generated_at = now
+    record.review_notes = review_notes
+    if existing is None:
+        db.add(record)
+    db.add(PackUsage(user_id=user.id, generated_at=now))
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        log.info(
+            "Pack for job %s was saved by a parallel request; returning that one (%s)",
+            job_id[:40], type(exc).__name__,
+        )
+        winner = _get_owned_pack_record(job_id, user.id, db)
+        return _pack_response(job_id, winner)
     db.refresh(record)
-    return _pack_response(job_id, record)
+    return _pack_response(job_id, record, notice)
 
 
-@app.get("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+@app.get("/api/jobs/{job_id:path}/pack", response_model=ApplicationPackResponse)
 def read_application_pack(
     job_id: str,
     user: CurrentUser,
@@ -563,48 +905,55 @@ def read_application_pack(
     return _pack_response(job_id, record)
 
 
-@app.put("/api/jobs/{job_id}/pack", response_model=ApplicationPackResponse)
+@app.put("/api/jobs/{job_id:path}/pack", response_model=ApplicationPackResponse)
 def save_application_pack(
     job_id: str,
     payload: ApplicationPack,
     user: CurrentUser,
     db: DatabaseSession,
 ) -> ApplicationPackResponse:
-    job_record = _get_owned_job_record(job_id, user.id, db)
+    job_record = _get_scored_job_record(job_id, user.id, db)
     record = _get_owned_pack_record(job_id, user.id, db)
     profile = MasterProfile.model_validate(user.profile.data)
-    job = JobSearchResult.model_validate(job_record.data)
+    job = StoredJob.model_validate(job_record.data)
 
-    record.data = payload.model_dump(mode="json")
-    record.cv_pdf = create_cv_pdf(profile, job, payload)
-    record.cover_letter_pdf = (
-        create_cover_letter_pdf(profile, job, payload)
-        if record.include_cover_letter and payload.coverLetter
-        else None
+    cv_pdf, cover_letter_pdf = _build_pdfs(
+        profile,
+        job,
+        payload,
+        include_letter=record.include_cover_letter and bool(payload.coverLetter.strip()),
     )
+    record.data = payload.model_dump(mode="json")
+    record.cv_pdf = cv_pdf
+    record.cover_letter_pdf = cover_letter_pdf
     db.commit()
     db.refresh(record)
     return _pack_response(job_id, record)
 
 
-@app.get("/api/jobs/{job_id}/cv.pdf")
+def _safe_filename(job_id: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+
+
+@app.get("/api/jobs/{job_id:path}/cv.pdf")
 def download_cv_pdf(
     job_id: str,
     user: CurrentUser,
     db: DatabaseSession,
 ) -> Response:
     record = _get_owned_pack_record(job_id, user.id, db)
-    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
     return Response(
         content=record.cv_pdf,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="eddie-{safe_name}-cv.pdf"'
+            "Content-Disposition": (
+                f'attachment; filename="eddie-{_safe_filename(job_id)}-cv.pdf"'
+            )
         },
     )
 
 
-@app.get("/api/jobs/{job_id}/cover-letter.pdf")
+@app.get("/api/jobs/{job_id:path}/cover-letter.pdf")
 def download_cover_letter_pdf(
     job_id: str,
     user: CurrentUser,
@@ -614,15 +963,14 @@ def download_cover_letter_pdf(
     if record.cover_letter_pdf is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="A cover letter was not requested for this application pack.",
+            detail="This application pack has no cover letter yet.",
         )
-    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
     return Response(
         content=record.cover_letter_pdf,
         media_type="application/pdf",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="eddie-{safe_name}-cover-letter.pdf"'
+                f'attachment; filename="eddie-{_safe_filename(job_id)}-cover-letter.pdf"'
             )
         },
     )
@@ -639,7 +987,11 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
         text = "\n".join(
             page.extract_text() or "" for page in reader.pages
         ).strip()
-    except PdfReadError as exc:
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # pypdf raises several error types on damaged or encrypted files.
+        log.info("CV PDF could not be read: %s: %s", type(exc).__name__, exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="This PDF could not be read. Please upload a text-readable PDF.",
@@ -653,29 +1005,13 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
     return text[:MAX_CV_TEXT_CHARS]
 
 
-def merge_cv_extraction(
-    current_profile: MasterProfile,
-    extraction: CvProfileExtraction,
-) -> MasterProfile:
-    profile_data = current_profile.model_dump(mode="json")
-    profile_data.update(
-        {
-            "fullName": extraction.fullName or current_profile.fullName,
-            "headline": extraction.headline,
-            "location": extraction.location,
-            "basics": extraction.basics.model_dump(mode="json"),
-            "onlinePresence": extraction.onlinePresence.model_dump(mode="json"),
-            "direction": extraction.direction.model_dump(mode="json"),
-        }
-    )
-    return MasterProfile.model_validate(profile_data)
-
-
 @app.post("/api/cv/parse", response_model=CvParseDiff)
-async def parse_cv(
+def parse_cv(
     file: Annotated[UploadFile, File()],
     user: CurrentUser,
 ) -> CvParseDiff:
+    # A plain def route runs in FastAPI's threadpool, so the blocking PDF
+    # parsing and Gemini call below do not hold up other requests.
     filename = file.filename or "uploaded-cv.pdf"
     if (
         file.content_type != "application/pdf"
@@ -686,7 +1022,7 @@ async def parse_cv(
             detail="Please upload a PDF file.",
         )
 
-    pdf_bytes = await file.read(MAX_CV_BYTES + 1)
+    pdf_bytes = file.file.read(MAX_CV_BYTES + 1)
     if len(pdf_bytes) > MAX_CV_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -704,7 +1040,7 @@ async def parse_cv(
     except ModelCallError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    proposed_profile = merge_cv_extraction(
+    proposed_profile, notes = merge_cv_extraction(
         MasterProfile.model_validate(user.profile.data),
         extraction,
     )
@@ -717,13 +1053,6 @@ async def parse_cv(
     return CvParseDiff(
         fileName=filename,
         detectedItemsCount=detected_items,
-        notes=[
-            f"Sorted {len(extraction.basics.workExperience)} work roles and "
-            f"{len(extraction.basics.education)} education entries into Basics.",
-            f"Detected {len(extraction.basics.skills)} skills.",
-            f"Matched {len(extraction.onlinePresence.projects)} projects into "
-            "Online Presence & Proof.",
-            "Kept your existing personal stories and writing voice untouched.",
-        ],
+        notes=notes,
         proposedProfile=proposed_profile,
     )

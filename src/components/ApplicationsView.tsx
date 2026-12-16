@@ -7,20 +7,24 @@ import {
   ArrowLeft,
   Sparkles,
   Download,
+  RefreshCw,
+  FilePlus2,
+  AlertTriangle,
 } from 'lucide-react';
-import { JobApplication } from '../types/eddie';
+import { JobApplication, PackRequestOptions } from '../types/eddie';
 
 interface ApplicationsViewProps {
   applications: JobApplication[];
   selectedId: string | null;
   onSelectId: (id: string) => void;
   onUpdateApplication: (updated: JobApplication) => void;
-  onGeneratePack: (jobId: string, includeCoverLetter: boolean) => Promise<void>;
+  onGeneratePack: (jobId: string, options: PackRequestOptions) => Promise<void>;
   onSavePack: (app: JobApplication) => Promise<void>;
   onDownloadPdf: (path: string, filename: string) => Promise<void>;
-  isGeneratingPack: boolean;
+  generatingJobId: string | null;
   isSavingPack: boolean;
   packError: string;
+  packNotice: string;
 }
 
 type FilterTab = 'all' | 'ready_for_review';
@@ -34,10 +38,12 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   onGeneratePack,
   onSavePack,
   onDownloadPdf,
-  isGeneratingPack,
+  generatingJobId,
   isSavingPack,
   packError,
+  packNotice,
 }) => {
+  const isGeneratingPack = generatingJobId !== null;
   const [filter, setFilter] = useState<FilterTab>('all');
   const [docTab, setDocTab] = useState<DocTab>('overview');
   const [isEditing, setIsEditing] = useState(false);
@@ -121,7 +127,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 No applications in this view yet
               </p>
               <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
-                Switch filter tabs or ask Eddie to search your preferred sources.
+                Switch filter tabs or ask Eddie to run a search.
               </p>
             </div>
           ) : (
@@ -285,6 +291,46 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                         <span>Download cover letter</span>
                       </button>
                     )}
+                    {hasPack && !selectedApp.coverLetterPdfUrl && !isEditing && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingPack}
+                        onClick={() =>
+                          void onGeneratePack(selectedApp.id, { includeCoverLetter: true })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        {generatingJobId === selectedApp.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FilePlus2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Add cover letter</span>
+                      </button>
+                    )}
+                    {hasPack && !isEditing && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingPack}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              'Rebuild this pack from your current Master Profile? Your edits to this pack will be replaced, and it counts toward your application limit.'
+                            )
+                          ) {
+                            void onGeneratePack(selectedApp.id, { regenerate: true });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-[#D4CFC2] dark:border-[#2D3C3C] text-[#354040] dark:text-[#DCE6E6] hover:bg-[#F3F1EA] dark:hover:bg-[#1C2727] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            generatingJobId === selectedApp.id ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>Regenerate</span>
+                      </button>
+                    )}
                     {hasPack && (
                         <button
                           type="button"
@@ -314,7 +360,9 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 <div className="rounded-xl bg-[#F7F5EE] dark:bg-[#192323] p-4 space-y-2.5 text-xs">
                   <p className="text-[#384444] dark:text-[#CBD6D6] leading-relaxed">
                     <span className="font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]">
-                      Why it fits:{' '}
+                      {selectedApp.fitLevel === 'Your pick'
+                        ? 'Why Eddie held it back: '
+                        : 'Why it fits: '}
                     </span>
                     {selectedApp.fitReason}
                   </p>
@@ -330,10 +378,28 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 </div>
               </div>
 
-              {packError && (
+              {packError && hasPack && (
                 <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                   {packError}
                 </p>
+              )}
+
+              {packNotice && hasPack && (
+                <p className="text-xs text-[#C46D28] dark:text-[#E3944E]">{packNotice}</p>
+              )}
+
+              {hasPack && selectedApp.reviewNotes.length > 0 && (
+                <div className="rounded-xl border border-[#E8C9A6] dark:border-[#5A4126] bg-[#FBF3EA] dark:bg-[#231B12] p-4 space-y-2 text-xs">
+                  <p className="inline-flex items-center gap-1.5 font-semibold text-[#8A4B16] dark:text-[#E3944E]">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Eddie checked this pack against your Master Profile
+                  </p>
+                  <ul className="space-y-1 list-disc pl-4 text-[#5C3B1E] dark:text-[#E8CDB0]">
+                    {selectedApp.reviewNotes.map((note) => (
+                      <li key={note}>{note}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
               {!hasPack ? (
@@ -363,7 +429,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     type="button"
                     disabled={isGeneratingPack}
                     onClick={() =>
-                      void onGeneratePack(selectedApp.id, includeCoverLetter)
+                      void onGeneratePack(selectedApp.id, { includeCoverLetter })
                     }
                     className="mx-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] dark:hover:bg-[#166B67] text-[#FAF9F5] disabled:opacity-60 transition-colors"
                   >

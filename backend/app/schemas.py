@@ -1,10 +1,51 @@
-from typing import Literal
+import re
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+PERIOD_SEPARATOR = re.compile(r"\s*(?:–|—|-|\bto\b|\buntil\b)\s*", re.IGNORECASE)
+
+
+def split_period(period: str) -> tuple[str, str]:
+    """Split a legacy "2019 – 2023" style period into start and end."""
+    period = " ".join(period.split())
+    if not period:
+        return "", ""
+    parts = PERIOD_SEPARATOR.split(period, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0].strip(), parts[1].strip()
+    return period, ""
+
+
+def format_period(start: str, end: str) -> str:
+    start, end = start.strip(), end.strip()
+    if start and end:
+        return f"{start} – {end}"
+    return start or end
+
+
+class DatedItem(StrictModel):
+    startDate: str = ""
+    endDate: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_legacy_period(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "period" in data:
+            data = dict(data)
+            period = data.pop("period") or ""
+            if not data.get("startDate") and not data.get("endDate"):
+                data["startDate"], data["endDate"] = split_period(str(period))
+        return data
+
+    @property
+    def period(self) -> str:
+        return format_period(self.startDate, self.endDate)
 
 
 class RegisterRequest(StrictModel):
@@ -31,28 +72,26 @@ class TokenResponse(StrictModel):
     token_type: Literal["bearer"] = "bearer"
 
 
-class EducationItem(StrictModel):
+class EducationItem(DatedItem):
     id: str
     institution: str
     degree: str
-    period: str
-    details: str
+    details: str = ""
 
 
-class ExperienceItem(StrictModel):
+class ExperienceItem(DatedItem):
     id: str
     role: str
     company: str
-    period: str
-    highlights: list[str]
+    highlights: list[str] = Field(default_factory=list)
 
 
-class ProjectItem(StrictModel):
+class ProjectItem(DatedItem):
     id: str
     name: str
-    summary: str
-    url: str
-    stack: str
+    summary: str = ""
+    url: str = ""
+    stack: str = ""
 
 
 class PersonalStory(StrictModel):
@@ -129,6 +168,37 @@ class SearchLimit(StrictModel):
     period: Literal["day", "hour"]
 
 
+EmploymentType = Literal["FULLTIME", "PARTTIME", "CONTRACTOR", "INTERN"]
+ExperienceRequirement = Literal[
+    "under_3_years_experience", "more_than_3_years_experience", "no_experience", "no_degree"
+]
+
+
+class SearchFilters(StrictModel):
+    """JSearch search-v2 filters, passed straight through as request parameters."""
+
+    workMode: Literal["any", "remote", "onsite"] = "any"
+    employmentTypes: list[EmploymentType] = Field(default_factory=list)
+    datePosted: Literal["all", "today", "3days", "week", "month"] = "month"
+    country: str = ""
+    radiusKm: int | None = Field(default=None, ge=1, le=500)
+    excludedPublishers: list[str] = Field(default_factory=list)
+    experience: list[ExperienceRequirement] = Field(default_factory=list)
+
+    @field_validator("country")
+    @classmethod
+    def country_code(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value and not re.fullmatch(r"[a-z]{2}", value):
+            raise ValueError("Use a two-letter country code, such as ng or gb.")
+        return value
+
+    @field_validator("excludedPublishers")
+    @classmethod
+    def clean_publishers(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(name.strip() for name in value if name.strip()))
+
+
 class WorkPreferences(StrictModel):
     rolesWanted: list[str]
     rolesAvoided: list[str]
@@ -139,6 +209,7 @@ class WorkPreferences(StrictModel):
     searchLimit: SearchLimit = Field(
         default_factory=lambda: SearchLimit(count=10, period="hour")
     )
+    searchFilters: SearchFilters = Field(default_factory=SearchFilters)
     reviewBeforeSend: bool
 
 
@@ -166,13 +237,28 @@ class JobSearchResult(StrictModel):
     foundAt: str
     jobSummary: str
     applyUrl: str
+    sourceMatched: bool = True
+
+
+class StoredJob(JobSearchResult):
+    description: str = ""
+
+    def public(self) -> JobSearchResult:
+        return JobSearchResult.model_validate(
+            self.model_dump(mode="json", exclude={"description"})
+        )
+
+    def full_description(self) -> str:
+        return self.description.strip() or self.jobSummary
 
 
 class JobSearchResponse(StrictModel):
     jobs: list[JobSearchResult]
+    newCount: int = Field(default=0, ge=0)
     searchedSources: list[str]
     searchesUsed: int = Field(ge=0)
     searchesLimit: int = Field(ge=1)
+    notice: str | None = None
 
 
 class FitScore(StrictModel):
@@ -218,8 +304,36 @@ class ApplicationPack(StrictModel):
     coverLetter: str = ""
 
 
+class PackExperiencePick(StrictModel):
+    id: str
+    highlightIndexes: list[int] = Field(default_factory=list)
+
+
+class PackDraft(StrictModel):
+    """What Gemini returns. Profile entries are picked by id, not rewritten;
+    the backend builds the CV sections from the profile itself."""
+
+    overview: str
+    fitSummary: PackFitSummary
+    whatToExpect: list[str]
+    summary: str
+    skillsOrder: list[str]
+    sectionOrder: list[Literal["experience", "projects", "education"]] = Field(
+        default_factory=lambda: ["experience", "projects", "education"]
+    )
+    experience: list[PackExperiencePick]
+    projectIds: list[str]
+    educationIds: list[str]
+    coverLetter: str = ""
+
+
+class CoverLetterDraft(StrictModel):
+    coverLetter: str
+
+
 class PackGenerateRequest(StrictModel):
     includeCoverLetter: bool = False
+    regenerate: bool = False
 
 
 class ApplicationPackResponse(StrictModel):
@@ -229,6 +343,8 @@ class ApplicationPackResponse(StrictModel):
     pack: ApplicationPack
     cvPdfUrl: str
     coverLetterPdfUrl: str | None = None
+    reviewNotes: list[str] = Field(default_factory=list)
+    notice: str | None = None
 
 
 class ScoredJob(JobSearchResult):
@@ -237,11 +353,17 @@ class ScoredJob(JobSearchResult):
     passes: bool
     packReady: bool = False
     applicationPack: ApplicationPack | None = None
+    cvPdfUrl: str | None = None
+    coverLetterPdfUrl: str | None = None
+    reviewNotes: list[str] = Field(default_factory=list)
 
 
 class JobFeedResponse(StrictModel):
     applications: list[ScoredJob]
     secondLook: list[ScoredJob]
+    scoredNow: int = Field(default=0, ge=0)
+    remainingToScore: int = Field(default=0, ge=0)
+    notice: str | None = None
 
 
 def empty_profile(full_name: str, email: str) -> MasterProfile:

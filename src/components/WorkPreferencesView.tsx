@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Check, Plus, Sparkles, Loader2, ShieldCheck, Send } from 'lucide-react';
-import { AVAILABLE_JOB_SOURCES } from '../data/mockProfile';
+import { AVAILABLE_JOB_SOURCES, DEFAULT_SEARCH_FILTERS } from '../data/defaults';
+import { SearchFiltersSection } from './preferences/SearchFiltersSection';
 import { JobSearchResult, WorkPreferences } from '../types/eddie';
 
 interface WorkPreferencesViewProps {
   preferences: WorkPreferences;
   onChangePreferences: (updated: WorkPreferences) => void;
-  sentCount: number;
   isSearching: boolean;
   onRunEddieSearch: () => void;
   searchResults: JobSearchResult[];
@@ -15,7 +15,6 @@ interface WorkPreferencesViewProps {
 export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
   preferences,
   onChangePreferences,
-  sentCount,
   isSearching,
   onRunEddieSearch,
   searchResults,
@@ -308,14 +307,22 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
             </div>
           </section>
 
+          <SearchFiltersSection
+            filters={preferences.searchFilters ?? DEFAULT_SEARCH_FILTERS}
+            onChange={(searchFilters) =>
+              onChangePreferences({ ...preferences, searchFilters })
+            }
+          />
+
           {/* Preferred Job Sources */}
           <section className="space-y-4">
             <div>
               <h2 className="font-display text-xl font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                Preferred job sources
+                Preferred sites to apply through
               </h2>
               <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
-                Eddie checks these boards when scanning for roles that fit your profile.
+                Many jobs are listed on several sites. When one of these is among them, Eddie
+                links you there. They never hide jobs; use “Sites to leave out” for that.
               </p>
             </div>
 
@@ -458,11 +465,12 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                   Application limit
                 </h3>
                 <span className="text-xs font-mono tabular-nums text-[#5A6767] dark:text-[#93A3A3]">
-                  {sentCount} / {preferences.applicationLimit.count} sent this {periodLabel}
+                  {preferences.applicationLimit.count} per {periodLabel}
                 </span>
               </div>
               <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
-                Eddie stops sending once he hits this cap so your outreach stays measured.
+                The most application packs Eddie builds in this period, regenerated packs
+                included. It keeps your Gemini usage measured.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -624,7 +632,7 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                 {isSearching ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin text-[#22D3EE]" />
-                    <span>Scanning {preferences.preferredSources.length} sources…</span>
+                    <span>Searching…</span>
                   </>
                 ) : (
                   <>
@@ -634,7 +642,7 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                 )}
               </button>
               <p className="text-[11px] text-center text-[#6B7979] dark:text-[#869797]">
-                Changes save automatically for this demo session.
+                Changes save automatically.
               </p>
             </div>
           </div>
@@ -648,8 +656,8 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
               Eddie’s live shortlist
             </h2>
             <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
-              {searchResults.length} current roles found through JSearch. These are search
-              results only; fit scoring and tailoring arrive in later phases.
+              {searchResults.length} current roles found in the last search. Scored roles
+              appear in Applications or Second Look.
             </p>
           </div>
 
@@ -663,6 +671,11 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                   <div>
                     <p className="text-xs font-semibold text-[#0F5C5B] dark:text-[#4AD2C5]">
                       {job.source}
+                      {job.sourceMatched && (
+                        <span className="ml-1.5 font-normal text-[#617070] dark:text-[#91A0A0]">
+                          · one of your preferred sites
+                        </span>
+                      )}
                     </p>
                     <h3 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2] mt-1">
                       {job.roleTitle}

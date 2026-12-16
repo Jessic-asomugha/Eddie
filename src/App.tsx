@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import {
-  INITIAL_MASTER_PROFILE,
-  INITIAL_WORK_PREFERENCES,
-} from './data/mockProfile';
+  EMPTY_MASTER_PROFILE,
+  EMPTY_WORK_PREFERENCES,
+} from './data/defaults';
 import {
   BackendApiError,
   downloadPackPdf,
@@ -21,8 +21,10 @@ import {
   ApplicationPack,
   ApplicationPackResponse,
   JobFeedResponse,
+  JobSearchResponse,
   JobSearchResult,
   MasterProfile,
+  PackRequestOptions,
   ScreenId,
   SecondLookJob,
   ScoredJob,
@@ -39,7 +41,30 @@ import { AuthView } from './components/AuthView';
 interface SearchBannerState {
   message: string;
   showOpenApps?: boolean;
+  showScoreMore?: boolean;
   isError?: boolean;
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function describeSearch(result: JobSearchResponse): string {
+  const found = `Eddie found ${plural(result.jobs.length, 'role')} through JSearch (${result.newCount} new).`;
+  return [found, result.notice].filter(Boolean).join(' ');
+}
+
+function describeScoring(feed: JobFeedResponse): string {
+  const parts = [
+    feed.scoredNow > 0
+      ? `Scored ${plural(feed.scoredNow, 'job')}. Applications holds ${feed.applications.length}; Second Look holds ${feed.secondLook.length}.`
+      : 'No new jobs needed scoring.',
+  ];
+  if (feed.notice) parts.push(feed.notice);
+  if (feed.remainingToScore > 0) {
+    parts.push(`${plural(feed.remainingToScore, 'job')} still waiting to be scored.`);
+  }
+  return parts.join(' ');
 }
 
 function toJobApplication(job: ScoredJob): JobApplication {
@@ -53,12 +78,19 @@ function toJobApplication(job: ScoredJob): JobApplication {
     compensation: job.compensation,
     foundAt: job.foundAt,
     status: 'ready_for_review',
-    fitLevel: job.fitScore >= 85 ? 'Strong fit' : 'Good fit',
+    fitLevel: !job.passes
+      ? 'Your pick'
+      : job.fitScore >= 85
+        ? 'Strong fit'
+        : 'Good fit',
     fitReason: job.fitReason,
     fitScore: job.fitScore,
     jobSummary: job.jobSummary,
     applyUrl: job.applyUrl,
     packReady: job.packReady && pack !== null,
+    cvPdfUrl: job.cvPdfUrl ?? undefined,
+    coverLetterPdfUrl: job.coverLetterPdfUrl,
+    reviewNotes: job.reviewNotes ?? [],
     overview: pack?.overview,
     fitSummary: pack?.fitSummary,
     whatToExpect: pack?.whatToExpect,
@@ -87,6 +119,7 @@ function applyPackResponse(
     generatedAt: response.generatedAt,
     cvPdfUrl: response.cvPdfUrl,
     coverLetterPdfUrl: response.coverLetterPdfUrl,
+    reviewNotes: response.reviewNotes,
     emphasizedFromProfile: response.pack.fitSummary.matches.slice(0, 4),
     tailoredCv: response.pack.tailoredCv,
     coverLetter: response.pack.coverLetter,
@@ -122,12 +155,13 @@ function applyJobFeed(
   feed: JobFeedResponse,
   setApplications: React.Dispatch<React.SetStateAction<JobApplication[]>>,
   setSecondLookJobs: React.Dispatch<React.SetStateAction<SecondLookJob[]>>,
-  setSelectedAppId: React.Dispatch<React.SetStateAction<string | null>>
+  setSelectedAppId: React.Dispatch<React.SetStateAction<string | null>>,
+  selectId?: string
 ) {
   const applications = feed.applications.map(toJobApplication);
   setApplications(applications);
   setSecondLookJobs(feed.secondLook.map(toSecondLookJob));
-  setSelectedAppId(applications[0]?.id ?? null);
+  setSelectedAppId(selectId ?? applications[0]?.id ?? null);
 }
 
 type SaveStatus =
@@ -146,9 +180,9 @@ export default function App() {
     return localStorage.getItem('eddie-theme') === 'dark';
   });
 
-  const [profile, setProfile] = useState<MasterProfile>(INITIAL_MASTER_PROFILE);
+  const [profile, setProfile] = useState<MasterProfile>(EMPTY_MASTER_PROFILE);
   const [preferences, setPreferences] = useState<WorkPreferences>(
-    INITIAL_WORK_PREFERENCES
+    EMPTY_WORK_PREFERENCES
   );
   const [authToken, setAuthToken] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : localStorage.getItem('eddie-token')
@@ -168,9 +202,11 @@ export default function App() {
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
 
   const [isSearching, setIsSearching] = useState(false);
-  const [isGeneratingPack, setIsGeneratingPack] = useState(false);
+  const [generatingJobId, setGeneratingJobId] = useState<string | null>(null);
+  const packRequestInFlight = useRef(false);
   const [isSavingPack, setIsSavingPack] = useState(false);
   const [packError, setPackError] = useState('');
+  const [packNotice, setPackNotice] = useState('');
   const [searchBanner, setSearchBanner] = useState<SearchBannerState | null>(null);
   const [searchResults, setSearchResults] = useState<JobSearchResult[]>([]);
 
@@ -328,10 +364,48 @@ export default function App() {
     markWorkspaceDirty();
   };
 
-  const sentCount = applications.filter((a) => a.status === 'sent').length;
   const readyCount = applications.filter(
     (a) => a.status === 'ready_for_review'
   ).length;
+
+  const showFeed = (feed: JobFeedResponse, selectId?: string) => {
+    applyJobFeed(
+      feed,
+      setApplications,
+      setSecondLookJobs,
+      setSelectedAppId,
+      selectId
+    );
+  };
+
+  const runScoring = async (token: string, searchSummary?: string) => {
+    try {
+      const feed = await scoreJobs(token);
+      showFeed(feed);
+      setSearchBanner({
+        message: [searchSummary, describeScoring(feed)].filter(Boolean).join(' '),
+        showScoreMore: feed.remainingToScore > 0,
+        showOpenApps: feed.applications.length > 0,
+      });
+      if (searchSummary) {
+        setActiveScreen(
+          feed.applications.length > 0 ? 'applications' : 'second-look'
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Eddie couldn’t score these jobs. Please try again.';
+      setSearchBanner({
+        message: [searchSummary, `Scoring stopped: ${message}`]
+          .filter(Boolean)
+          .join(' '),
+        isError: true,
+        showScoreMore: true,
+      });
+    }
+  };
 
   const handleRunEddieSearch = async () => {
     if (isSearching || !authToken) return;
@@ -339,32 +413,33 @@ export default function App() {
     setSearchBanner(null);
 
     try {
-      const searchResult = await searchJobs(authToken);
+      let searchResult: JobSearchResponse;
+      try {
+        searchResult = await searchJobs(authToken);
+      } catch (error) {
+        setSearchResults([]);
+        setSearchBanner({
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Eddie couldn’t complete this search. Please try again.',
+          isError: true,
+        });
+        return;
+      }
       setSearchResults(searchResult.jobs);
-      const feed = await scoreJobs(authToken);
-      applyJobFeed(
-        feed,
-        setApplications,
-        setSecondLookJobs,
-        setSelectedAppId
-      );
-      setSearchBanner({
-        message: `Eddie found ${searchResult.jobs.length} live ${
-          searchResult.jobs.length === 1 ? 'role' : 'roles'
-        } through JSearch and scored ${feed.applications.length + feed.secondLook.length} jobs. ${feed.applications.length} passed to Applications; ${feed.secondLook.length} went to Second Look.`,
-      });
-      setActiveScreen(
-        feed.applications.length > 0 ? 'applications' : 'second-look'
-      );
-    } catch (error) {
-      setSearchResults([]);
-      setSearchBanner({
-        message:
-          error instanceof Error
-            ? error.message
-            : 'Eddie couldn’t complete this search. Please try again.',
-        isError: true,
-      });
+      await runScoring(authToken, describeSearch(searchResult));
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleScoreMore = async () => {
+    if (isSearching || !authToken) return;
+    setIsSearching(true);
+    setSearchBanner(null);
+    try {
+      await runScoring(authToken);
     } finally {
       setIsSearching(false);
     }
@@ -378,22 +453,27 @@ export default function App() {
 
   const handleGeneratePack = async (
     jobId: string,
-    includeCoverLetter: boolean
+    options: PackRequestOptions
   ) => {
-    if (!authToken || isGeneratingPack) return;
-    setIsGeneratingPack(true);
+    // A ref, not state, so a second tap in the same render is ignored too.
+    if (!authToken || packRequestInFlight.current) return;
+    packRequestInFlight.current = true;
+    setGeneratingJobId(jobId);
     setPackError('');
+    setPackNotice('');
     try {
-      const response = await generateApplicationPack(
-        authToken,
-        jobId,
-        includeCoverLetter
-      );
-      setApplications((previous) =>
-        previous.map((app) =>
-          app.id === jobId ? applyPackResponse(app, response) : app
-        )
-      );
+      const response = await generateApplicationPack(authToken, jobId, options);
+      setPackNotice(response.notice ?? '');
+      if (applications.some((app) => app.id === jobId)) {
+        setApplications((previous) =>
+          previous.map((app) =>
+            app.id === jobId ? applyPackResponse(app, response) : app
+          )
+        );
+      } else {
+        showFeed(await loadJobFeed(authToken), jobId);
+        setActiveScreen('applications');
+      }
     } catch (error) {
       setPackError(
         error instanceof Error
@@ -401,7 +481,8 @@ export default function App() {
           : 'Eddie couldn’t generate this application pack. Please try again.'
       );
     } finally {
-      setIsGeneratingPack(false);
+      packRequestInFlight.current = false;
+      setGeneratingJobId(null);
     }
   };
 
@@ -540,7 +621,6 @@ export default function App() {
           activeScreen={activeScreen}
           onOpenMobileNav={() => setMobileNavOpen(true)}
           preferences={preferences}
-          sentCount={sentCount}
           isSearching={isSearching}
           onRunEddieSearch={handleRunEddieSearch}
         />
@@ -590,8 +670,8 @@ export default function App() {
                 <div className="flex items-center gap-2.5 text-[#0F5C5B] dark:text-[#4AD2C5]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#22D3EE] shrink-0" />
                   <span>
-                    Eddie is checking {preferences.preferredSources.join(', ')} against your
-                    Master Profile and tailoring drafts…
+                    Eddie is searching JSearch with your filters and scoring roles
+                    against your Master Profile…
                   </span>
                 </div>
               ) : (
@@ -612,7 +692,16 @@ export default function App() {
                       <span>{searchBanner.message}</span>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      {searchBanner.showOpenApps && (
+                      {searchBanner.showScoreMore && (
+                        <button
+                          type="button"
+                          onClick={() => void handleScoreMore()}
+                          className="text-xs font-semibold text-[#0F5C5B] dark:text-[#4AD2C5] underline whitespace-nowrap cursor-pointer"
+                        >
+                          Score next batch
+                        </button>
+                      )}
+                      {searchBanner.showOpenApps && activeScreen !== 'applications' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -654,7 +743,6 @@ export default function App() {
             <WorkPreferencesView
               preferences={preferences}
               onChangePreferences={handleChangePreferences}
-              sentCount={sentCount}
               isSearching={isSearching}
               onRunEddieSearch={handleRunEddieSearch}
               searchResults={searchResults}
@@ -670,9 +758,10 @@ export default function App() {
               onGeneratePack={handleGeneratePack}
               onSavePack={handleSavePack}
               onDownloadPdf={handleDownloadPdf}
-              isGeneratingPack={isGeneratingPack}
+              generatingJobId={generatingJobId}
               isSavingPack={isSavingPack}
               packError={packError}
+              packNotice={packNotice}
             />
           )}
 
@@ -680,6 +769,9 @@ export default function App() {
             <SecondLookView
               jobs={secondLookJobs}
               onMarkAppliedManually={handleMarkAppliedManually}
+              onTailor={(jobId) => void handleGeneratePack(jobId, {})}
+              generatingJobId={generatingJobId}
+              packError={packError}
             />
           )}
         </main>

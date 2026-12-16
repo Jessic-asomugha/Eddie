@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Loader2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -10,12 +11,19 @@ import { SecondLookJob } from '../types/eddie';
 interface SecondLookViewProps {
   jobs: SecondLookJob[];
   onMarkAppliedManually: (jobId: string) => void;
+  onTailor: (jobId: string) => void;
+  generatingJobId: string | null;
+  packError: string;
 }
 
 export const SecondLookView: React.FC<SecondLookViewProps> = ({
   jobs,
   onMarkAppliedManually,
+  onTailor,
+  generatingJobId,
+  packError,
 }) => {
+  const [lastTailoredId, setLastTailoredId] = useState<string | null>(null);
   const [manualModalJob, setManualModalJob] = useState<SecondLookJob | null>(null);
 
   return (
@@ -27,8 +35,9 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
             Held back for a second look
           </h2>
           <p className="text-sm text-[#5A6767] dark:text-[#98A7A7]">
-            Eddie spotted these while scanning your sources, but judged them not quite aligned
-            enough for Applications. Review the reason or open the original listing.
+            Eddie found these in your searches, but judged them not quite aligned
+            enough for Applications. Review the reason, open the original listing, or ask
+            Eddie to build an application pack anyway.
           </p>
         </div>
         <span className="text-xs font-mono tabular-nums text-[#617070] dark:text-[#8E9E9E] whitespace-nowrap">
@@ -76,6 +85,11 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
                   <p className="text-sm text-[#C46D28] dark:text-[#E3944E]">
                     Why Eddie held this back: {job.reason}
                   </p>
+                  {packError && lastTailoredId === job.id && generatingJobId === null && (
+                    <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                      {packError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -88,11 +102,21 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
                     <>
                       <button
                         type="button"
-                        disabled
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] text-[#FAF9F5] opacity-60 cursor-not-allowed whitespace-nowrap"
+                        disabled={generatingJobId !== null}
+                        onClick={() => {
+                          setLastTailoredId(job.id);
+                          onTailor(job.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] text-[#FAF9F5] disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
-                        <span>Tailoring in Phase 5</span>
+                        {generatingJobId === job.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#22D3EE]" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
+                        )}
+                        <span>
+                          {generatingJobId === job.id ? 'Building pack…' : 'Tailor anyway'}
+                        </span>
                       </button>
 
                       <button
@@ -149,11 +173,16 @@ export const SecondLookView: React.FC<SecondLookViewProps> = ({
 
             <div className="rounded-xl bg-[#F3F1EA] dark:bg-[#1A2424] p-3.5 text-xs space-y-1">
               <p className="font-medium text-[#1C2424] dark:text-[#EDF2F2]">
-                Original listing link (demo placeholder)
+                Original listing
               </p>
-              <p className="font-mono text-[#0F5C5B] dark:text-[#4AD2C5] break-all">
+              <a
+                href={manualModalJob.applyUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-[#0F5C5B] dark:text-[#4AD2C5] break-all hover:underline"
+              >
                 {manualModalJob.applyUrl}
-              </p>
+              </a>
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">

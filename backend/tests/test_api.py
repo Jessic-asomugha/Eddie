@@ -15,6 +15,8 @@ from pypdf import PdfReader
 from backend.app import main as main_module
 from backend.app import job_search as job_search_module
 from backend.app import model_calls as model_module
+from backend.app import rate_limit
+from backend.app.job_search import SearchOutcome
 from backend.app.model_calls import ModelCallError, extract_cv_profile
 from backend.app.schemas import (
     CvProfileExtraction,
@@ -25,14 +27,24 @@ from backend.app.schemas import (
     PackCvSection,
     PackFitSummary,
     PackTailoredCv,
+    PackDraft,
+    PackExperiencePick,
     OnlinePresence,
     ProfileBasics,
     JobSearchResult,
+    StoredJob,
     empty_preferences,
     empty_profile,
 )
 
 app = main_module.app
+
+
+@pytest.fixture(autouse=True)
+def reset_auth_throttles():
+    rate_limit.reset_all()
+    yield
+    rate_limit.reset_all()
 
 
 def test_register_login_and_persist_private_workspace():
@@ -262,7 +274,8 @@ def test_cv_model_uses_structured_gemini_response(monkeypatch):
     assert extraction.fullName == "Avery"
     assert extraction.basics.skills == ["React"]
     assert captured["config"].response_mime_type == "application/json"
-    assert captured["config"].response_schema is CvProfileExtraction
+    assert captured["config"].response_json_schema == CvProfileExtraction.model_json_schema()
+    assert captured["config"].response_schema is None
 
 
 def test_invalid_pdf_returns_friendly_error():
@@ -294,8 +307,8 @@ def test_live_search_returns_shortlist_and_enforces_stored_limit(monkeypatch):
 
         def fake_search(**_kwargs):
             provider_calls["count"] += 1
-            return [
-                JobSearchResult(
+            return SearchOutcome(requests_made=1, jobs=[
+                StoredJob(
                     id="job-1",
                     roleTitle="React Developer",
                     company="Example Co",
@@ -306,7 +319,7 @@ def test_live_search_returns_shortlist_and_enforces_stored_limit(monkeypatch):
                     jobSummary="Build React interfaces.",
                     applyUrl="https://example.com/job-1",
                 )
-            ]
+            ])
 
         monkeypatch.setattr(main_module, "search_jsearch_jobs", fake_search)
         first = client.post("/api/jobs/search", headers=headers)
@@ -321,16 +334,17 @@ def test_live_search_returns_shortlist_and_enforces_stored_limit(monkeypatch):
         assert provider_calls["count"] == 1
 
 
-def test_jsearch_filters_to_selected_sources(monkeypatch):
+def test_jsearch_marks_preferred_sources_without_removing_others(monkeypatch):
     monkeypatch.setenv("JSEARCH_API_KEY", "test-jsearch-key")
 
     class FakeResponse:
         status_code = 200
+        text = ""
 
         def json(self):
             return {
                 "status": "OK",
-                "data": [
+                "data": {"cursor": None, "jobs": [
                     {
                         "job_id": "indeed-1",
                         "job_title": "React Developer",
@@ -347,12 +361,12 @@ def test_jsearch_filters_to_selected_sources(monkeypatch):
                         "job_apply_link": "https://example.com/jobberman",
                         "job_description": "Build React interfaces.",
                     },
-                ],
+                ]},
             }
 
     class FakeClient:
         def __init__(self, timeout):
-            assert timeout == 15.0
+            assert timeout == 20.0
 
         def __enter__(self):
             return self
@@ -361,19 +375,24 @@ def test_jsearch_filters_to_selected_sources(monkeypatch):
             return False
 
         def get(self, url, headers, params):
-            assert url == "https://jsearch.p.rapidapi.com/search"
-            assert headers["X-RapidAPI-Key"] == "test-jsearch-key"
+            assert url == "https://api.openwebninja.com/jsearch/search-v2"
+            assert headers == {"x-api-key": "test-jsearch-key"}
             assert params["query"].startswith("React Developer")
+            assert params["country"] == "ng"
             return FakeResponse()
 
+    monkeypatch.delenv("JSEARCH_BASE_URL", raising=False)
     monkeypatch.setattr(job_search_module.httpx, "Client", FakeClient)
-    jobs = job_search_module.search_jsearch_jobs(
+    outcome = job_search_module.search_jsearch_jobs(
         roles=["React Developer"],
         profile_location="Lagos, Nigeria",
         preferred_sources=["Indeed"],
     )
+    jobs = outcome.jobs
 
-    assert [job.id for job in jobs] == ["indeed-1"]
+    assert outcome.requests_made == 1
+    assert [job.id for job in jobs] == ["indeed-1", "jobberman-1"]
+    assert [job.sourceMatched for job in jobs] == [True, False]
     assert jobs[0].source == "Indeed"
 
 
@@ -398,8 +417,8 @@ def test_fit_scoring_splits_feed_and_never_rescores(monkeypatch):
         monkeypatch.setattr(
             main_module,
             "search_jsearch_jobs",
-            lambda **_kwargs: [
-                JobSearchResult(
+            lambda **_kwargs: SearchOutcome(requests_made=1, jobs=[
+                StoredJob(
                     id="pass-job",
                     roleTitle="React Developer",
                     company="Pass Co",
@@ -410,7 +429,7 @@ def test_fit_scoring_splits_feed_and_never_rescores(monkeypatch):
                     jobSummary="Build React interfaces.",
                     applyUrl="https://example.com/pass",
                 ),
-                JobSearchResult(
+                StoredJob(
                     id="hold-job",
                     roleTitle="React Developer",
                     company="Hold Co",
@@ -421,7 +440,7 @@ def test_fit_scoring_splits_feed_and_never_rescores(monkeypatch):
                     jobSummary="Maintain legacy systems.",
                     applyUrl="https://example.com/hold",
                 ),
-            ],
+            ]),
         )
         assert client.post("/api/jobs/search", headers=headers).status_code == 200
 
@@ -449,7 +468,12 @@ def test_fit_scoring_splits_feed_and_never_rescores(monkeypatch):
         second_score = client.post("/api/jobs/score", headers=headers)
         assert second_score.status_code == 200
         assert calls == ["pass-job", "hold-job"]
-        assert client.get("/api/jobs/feed", headers=headers).json() == body
+        assert body["scoredNow"] == 2
+        assert second_score.json()["scoredNow"] == 0
+        feed = client.get("/api/jobs/feed", headers=headers).json()
+        assert feed["applications"] == body["applications"]
+        assert feed["secondLook"] == body["secondLook"]
+        assert feed["remainingToScore"] == 0
 
 
 def test_groq_model_returns_one_structured_score(monkeypatch):
@@ -493,7 +517,7 @@ def test_groq_model_returns_one_structured_score(monkeypatch):
     result = model_module.score_job_fit(
         empty_profile("Test User", "test@example.com"),
         empty_preferences(),
-        JobSearchResult(
+        StoredJob(
             id="groq-job",
             roleTitle="React Developer",
             company="Example Co",
@@ -534,8 +558,8 @@ def test_application_pack_is_generated_once_and_saved(monkeypatch):
         monkeypatch.setattr(
             main_module,
             "search_jsearch_jobs",
-            lambda **_kwargs: [
-                JobSearchResult(
+            lambda **_kwargs: SearchOutcome(requests_made=1, jobs=[
+                StoredJob(
                     id="pack-job",
                     roleTitle="React Developer",
                     company="Example Co",
@@ -546,7 +570,7 @@ def test_application_pack_is_generated_once_and_saved(monkeypatch):
                     jobSummary="Build React interfaces.",
                     applyUrl="https://example.com/pack-job",
                 )
-            ],
+            ]),
         )
         assert client.post("/api/jobs/search", headers=headers).status_code == 200
         monkeypatch.setattr(
@@ -559,29 +583,18 @@ def test_application_pack_is_generated_once_and_saved(monkeypatch):
         )
         assert client.post("/api/jobs/score", headers=headers).status_code == 200
 
-        pack = ApplicationPack(
+        pack = PackDraft(
             overview="A grounded React role.",
             fitSummary=PackFitSummary(
                 matches=["React experience"],
                 skillGaps=["No listed cloud experience"],
             ),
             whatToExpect=["A React interview"],
-            tailoredCv=PackTailoredCv(
-                summary="React developer applying for this role.",
-                skillsOrder=["React", "TypeScript"],
-                sections=[
-                    PackCvSection(
-                        heading="Experience",
-                        items=[
-                            PackCvItem(
-                                title="Frontend work",
-                                subtitle="Example",
-                                bullets=["Built React interfaces."],
-                            )
-                        ],
-                    )
-                ],
-            ),
+            summary="React developer applying for this role.",
+            skillsOrder=["React", "TypeScript"],
+            experience=[],
+            projectIds=[],
+            educationIds=[],
             coverLetter="Dear Example Co team,\n\nI would be glad to apply.",
         )
         calls = {"count": 0}
@@ -660,11 +673,11 @@ def test_gemini_application_pack_uses_structured_response(monkeypatch):
                     "skillGaps": []
                   },
                   "whatToExpect": ["A React interview"],
-                  "tailoredCv": {
-                    "summary": "React developer.",
-                    "skillsOrder": ["React"],
-                    "sections": []
-                  },
+                  "summary": "React developer.",
+                  "skillsOrder": ["React"],
+                  "experience": [{"id": "exp-1", "highlightIndexes": [1, 0]}],
+                  "projectIds": [],
+                  "educationIds": [],
                   "coverLetter": "Dear team,"
                 }"""
             )
@@ -681,7 +694,7 @@ def test_gemini_application_pack_uses_structured_response(monkeypatch):
     result = model_module.create_application_pack(
         empty_profile("Test User", "test@example.com"),
         empty_preferences(),
-        JobSearchResult(
+        StoredJob(
             id="gemini-pack",
             roleTitle="React Developer",
             company="Example Co",
@@ -697,7 +710,11 @@ def test_gemini_application_pack_uses_structured_response(monkeypatch):
         include_cover_letter=True,
     )
 
+    assert isinstance(result, PackDraft)
     assert result.overview == "A grounded React role."
     assert result.coverLetter == "Dear team,"
+    assert result.experience == [PackExperiencePick(id="exp-1", highlightIndexes=[1, 0])]
     assert captured["config"].response_mime_type == "application/json"
-    assert captured["config"].response_schema is ApplicationPack
+    assert captured["config"].response_json_schema == PackDraft.model_json_schema()
+    assert "PICK AND ORDER" in captured["contents"]
+    assert "WRITE FRESH" in captured["contents"]

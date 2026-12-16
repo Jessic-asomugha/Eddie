@@ -1,14 +1,38 @@
 from collections.abc import Callable
+from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from .schemas import ApplicationPack, JobSearchResult, MasterProfile
+
+
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+
+
+@lru_cache(maxsize=1)
+def _fonts() -> tuple[str, str]:
+    """Register DejaVu Sans so names and text in non-Latin scripts render.
+
+    Falls back to the built-in Helvetica (Latin-1 only) if the font files
+    are missing.
+    """
+    regular = FONTS_DIR / "DejaVuSans.ttf"
+    bold = FONTS_DIR / "DejaVuSans-Bold.ttf"
+    try:
+        pdfmetrics.registerFont(TTFont("EddieSans", str(regular)))
+        pdfmetrics.registerFont(TTFont("EddieSans-Bold", str(bold)))
+    except Exception:
+        return "Helvetica", "Helvetica-Bold"
+    return "EddieSans", "EddieSans-Bold"
 
 
 def _safe(value: object) -> str:
@@ -18,6 +42,10 @@ def _safe(value: object) -> str:
 def _paragraph(text: object, style: ParagraphStyle) -> Paragraph:
     safe_text = _safe(text).replace("\n", "<br/>")
     return Paragraph(safe_text, style)
+
+
+def _contact_line(*parts: str) -> str:
+    return " · ".join(part for part in parts if part.strip())
 
 
 def _build_pdf(draw: Callable[[SimpleDocTemplate, list], None]) -> bytes:
@@ -43,10 +71,11 @@ def create_cv_pdf(
     pack: ApplicationPack,
 ) -> bytes:
     styles = getSampleStyleSheet()
+    regular_font, bold_font = _fonts()
     title = ParagraphStyle(
         "EddieTitle",
         parent=styles["Title"],
-        fontName="Helvetica-Bold",
+        fontName=bold_font,
         fontSize=20,
         leading=24,
         textColor="#1C2424",
@@ -54,7 +83,7 @@ def create_cv_pdf(
     heading = ParagraphStyle(
         "EddieHeading",
         parent=styles["Heading2"],
-        fontName="Helvetica-Bold",
+        fontName=bold_font,
         fontSize=11,
         leading=14,
         textColor="#0F5C5B",
@@ -64,7 +93,7 @@ def create_cv_pdf(
     body = ParagraphStyle(
         "EddieBody",
         parent=styles["BodyText"],
-        fontName="Helvetica",
+        fontName=regular_font,
         fontSize=9,
         leading=13,
         alignment=TA_LEFT,
@@ -76,7 +105,7 @@ def create_cv_pdf(
             _paragraph(profile.fullName, title),
             _paragraph(profile.headline, body),
             _paragraph(
-                f"{profile.location} · {profile.email}",
+                _contact_line(profile.location, profile.email),
                 body,
             ),
             Spacer(1, 4 * mm),
@@ -114,10 +143,11 @@ def create_cover_letter_pdf(
     pack: ApplicationPack,
 ) -> bytes:
     styles = getSampleStyleSheet()
+    regular_font, bold_font = _fonts()
     title = ParagraphStyle(
         "CoverTitle",
         parent=styles["Title"],
-        fontName="Helvetica-Bold",
+        fontName=bold_font,
         fontSize=18,
         leading=22,
         textColor="#1C2424",
@@ -125,7 +155,7 @@ def create_cover_letter_pdf(
     body = ParagraphStyle(
         "CoverBody",
         parent=styles["BodyText"],
-        fontName="Helvetica",
+        fontName=regular_font,
         fontSize=10,
         leading=15,
         textColor="#263030",
@@ -134,7 +164,7 @@ def create_cover_letter_pdf(
     def draw(document: SimpleDocTemplate, story: list) -> None:
         story.extend([
             _paragraph(f"{profile.fullName} — {job.roleTitle}", title),
-            _paragraph(f"{profile.email} · {profile.location}", body),
+            _paragraph(_contact_line(profile.email, profile.location), body),
             Spacer(1, 8 * mm),
             _paragraph(pack.coverLetter, body),
         ])

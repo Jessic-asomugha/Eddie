@@ -1,0 +1,60 @@
+// Common tech skills offered in the profile's skills picker. Users can still
+// type any other skill. Add new groups or entries here.
+export const SKILL_SUGGESTIONS: Record<string, string[]> = {
+  'AI and machine learning': [
+    'Machine Learning',
+    'Deep Learning',
+    'Natural Language Processing',
+    'Computer Vision',
+    'Prompt Engineering',
+    'LLM Applications',
+    'Retrieval-Augmented Generation',
+    'PyTorch',
+    'TensorFlow',
+    'scikit-learn',
+    'Hugging Face',
+    'LangChain',
+    'Data Analysis',
+    'pandas',
+    'NumPy',
+  ],
+  'Web development': [
+    'HTML',
+    'CSS',
+    'JavaScript',
+    'TypeScript',
+    'React',
+    'Next.js',
+    'Vue.js',
+    'Angular',
+    'Svelte',
+    'Tailwind CSS',
+    'Node.js',
+    'Express',
+    'REST APIs',
+    'GraphQL',
+    'Accessibility',
+    'Responsive Design',
+  ],
+  Languages: ['Python', 'Java', 'C#', 'C++', 'Go', 'Rust', 'PHP', 'Ruby', 'Kotlin', 'Swift', 'SQL'],
+  'Backend and frameworks': ['FastAPI', 'Django', 'Flask', 'Spring Boot', '.NET', 'Laravel', 'Ruby on Rails'],
+  Databases: ['PostgreSQL', 'MySQL', 'SQLite', 'MongoDB', 'Redis', 'Firebase', 'Supabase'],
+  'Cloud and DevOps': [
+    'AWS',
+    'Google Cloud',
+    'Microsoft Azure',
+    'Docker',
+    'Kubernetes',
+    'CI/CD',
+    'GitHub Actions',
+    'Linux',
+    'Terraform',
+    'Vercel',
+    'Render',
+  ],
+  'Tools and practice': ['Git', 'Testing', 'Jest', 'Vitest', 'Pytest', 'Figma', 'Agile', 'Technical Writing'],
+};
+
+export const ALL_SKILL_SUGGESTIONS: string[] = Array.from(
+  new Set(Object.values(SKILL_SUGGESTIONS).flat())
+);

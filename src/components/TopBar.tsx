@@ -6,7 +6,6 @@ interface TopBarProps {
   activeScreen: ScreenId;
   onOpenMobileNav: () => void;
   preferences: WorkPreferences;
-  sentCount: number;
   isSearching: boolean;
   onRunEddieSearch: () => void;
 }
@@ -18,7 +17,7 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   },
   'work-preferences': {
     title: 'Work Preferences',
-    subtitle: 'Your target roles, boundaries, sources, and review pace.',
+    subtitle: 'Your target roles, search filters, boundaries, and limits.',
   },
   applications: {
     title: 'Applications',
@@ -34,12 +33,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeScreen,
   onOpenMobileNav,
   preferences,
-  sentCount,
   isSearching,
   onRunEddieSearch,
 }) => {
   const meta = SCREEN_META[activeScreen];
-  const periodLabel = preferences.applicationLimit.period === 'day' ? 'today' : 'this hour';
+  const periodLabel = preferences.applicationLimit.period === 'day' ? 'per day' : 'per hour';
 
   return (
     <header className="sticky top-0 z-30 bg-[#FAF9F5]/95 dark:bg-[#101616]/95 backdrop-blur-sm border-b border-[#E4E0D5] dark:border-[#243030]">
@@ -67,9 +65,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="flex items-center gap-4 shrink-0">
           <div className="hidden lg:flex items-center gap-2 text-xs text-[#5A6767] dark:text-[#93A3A3] whitespace-nowrap">
             <span className="font-mono tabular-nums font-medium text-[#1C2424] dark:text-[#EDF2F2]">
-              {sentCount}/{preferences.applicationLimit.count}
+              {preferences.applicationLimit.count}
             </span>
-            <span>sent {periodLabel}</span>
+            <span>packs {periodLabel}</span>
             <span aria-hidden="true">·</span>
             <span>
               {preferences.reviewBeforeSend ? 'Review first' : 'Auto-send on'}

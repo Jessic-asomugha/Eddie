@@ -1,45 +1,138 @@
 import os
 import re
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
-from .schemas import JobSearchResult
+from .logging_setup import get_logger, short
+from .schemas import SearchFilters, StoredJob
+
+
+DEFAULT_JSEARCH_BASE_URL = "https://api.openwebninja.com/jsearch"
+MAX_STORED_DESCRIPTION_CHARS = 20_000
+SUMMARY_CHARS = 500
+RESULT_FIELDS = ",".join(
+    [
+        "job_id", "job_title", "employer_name", "job_publisher", "job_apply_link",
+        "job_google_link", "apply_options", "job_description", "job_is_remote",
+        "job_city", "job_state", "job_country", "job_location", "job_salary",
+        "job_salary_string", "job_min_salary", "job_max_salary", "job_salary_period",
+        "job_posted_at_datetime_utc",
+    ]
+)
+
+log = get_logger("providers")
+
+# Spellings users pick in the UI mapped to the name JSearch publishers and
+# apply-link domains actually use.
+SOURCE_ALIASES = {
+    "linkedinjobs": "linkedin",
+    "angellist": "wellfound",
+    "angellisttalent": "wellfound",
+    "weworkremotelycom": "weworkremotely",
+}
+
+COUNTRY_CODES = {
+    "united states": "us",
+    "united kingdom": "gb",
+    "great britain": "gb",
+    "nigeria": "ng",
+    "lagos": "ng",
+    "abuja": "ng",
+    "canada": "ca",
+    "germany": "de",
+    "india": "in",
+    "usa": "us",
+    "uk": "gb",
+}
 
 
 class JobSearchError(Exception):
-    def __init__(self, message: str, status_code: int = 502):
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 502,
+        requests_made: int = 0,
+    ):
         super().__init__(message)
         self.status_code = status_code
+        self.requests_made = requests_made
+
+
+@dataclass
+class SearchOutcome:
+    jobs: list[StoredJob]
+    requests_made: int
+    notice: str | None = None
 
 
 def _normalize(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
-def _matches_preferred_source(publisher: str, preferred_sources: list[str]) -> bool:
-    publisher_normalized = _normalize(publisher)
-    if not publisher_normalized:
-        return False
+def _source_key(source: str) -> str:
+    normalized = _normalize(source)
+    return SOURCE_ALIASES.get(normalized, normalized)
 
-    aliases = {
-        "linkedinjobs": "linkedin",
-        "linkedin": "linkedin",
-        "weworkremotely": "weworkremotely",
-    }
+
+def _domain_labels(url: str) -> set[str]:
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return set()
+    return {label for label in host.lower().split(".") if label}
+
+
+def matches_preferred_source(
+    publisher: str,
+    apply_url: str,
+    preferred_sources: list[str],
+) -> bool:
+    publisher_key = _source_key(publisher)
+    domain_labels = _domain_labels(apply_url)
     for source in preferred_sources:
-        source_normalized = _normalize(source)
-        source_normalized = aliases.get(source_normalized, source_normalized)
-        publisher_normalized = aliases.get(
-            publisher_normalized, publisher_normalized
-        )
-        if (
-            source_normalized == publisher_normalized
-            or source_normalized in publisher_normalized
-            or publisher_normalized in source_normalized
-        ):
+        key = _source_key(source)
+        if len(key) < 3:
+            continue
+        if publisher_key == key or publisher_key.startswith(key):
+            return True
+        if key in domain_labels:
             return True
     return False
+
+
+def _apply_options(item: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every (publisher, link) pair a job is listed under, main listing first."""
+    options: list[tuple[str, str]] = []
+    publisher = item.get("job_publisher")
+    link = item.get("job_apply_link") or item.get("job_google_link")
+    if isinstance(publisher, str) and isinstance(link, str):
+        options.append((publisher, link))
+    for option in item.get("apply_options") or []:
+        if not isinstance(option, dict):
+            continue
+        option_publisher = option.get("publisher")
+        option_link = option.get("apply_link")
+        if isinstance(option_publisher, str) and isinstance(option_link, str):
+            options.append((option_publisher, option_link))
+    return options
+
+
+def preferred_listing(
+    item: dict[str, Any],
+    preferred_sources: list[str],
+) -> tuple[str, str] | None:
+    """The first listing of this job on one of the user's preferred sources."""
+    for publisher, link in _apply_options(item):
+        if matches_preferred_source(publisher, link, preferred_sources):
+            return publisher, link
+    return None
+
+
+def search_country(profile_location: str, filters: SearchFilters) -> str:
+    return filters.country or _country_code(_location_from_profile(profile_location))
 
 
 def _location_from_profile(location: str) -> str:
@@ -48,19 +141,8 @@ def _location_from_profile(location: str) -> str:
 
 def _country_code(location: str) -> str:
     lowered = location.lower()
-    country_codes = {
-        "nigeria": "ng",
-        "lagos": "ng",
-        "united states": "us",
-        "usa": "us",
-        "united kingdom": "gb",
-        "uk": "gb",
-        "canada": "ca",
-        "germany": "de",
-        "india": "in",
-    }
-    for name, code in country_codes.items():
-        if name in lowered:
+    for name, code in COUNTRY_CODES.items():
+        if re.search(rf"\b{re.escape(name)}\b", lowered):
             return code
     return os.getenv("JSEARCH_COUNTRY", "us").strip().lower() or "us"
 
@@ -68,6 +150,12 @@ def _country_code(location: str) -> str:
 def _format_location(item: dict[str, Any]) -> str:
     if item.get("job_is_remote"):
         return "Remote"
+    location = item.get("job_location")
+    if isinstance(location, str) and location.strip():
+        country = item.get("job_country")
+        if isinstance(country, str) and country and country not in location:
+            return f"{location.strip()}, {country}"
+        return location.strip()
     parts = [
         item.get("job_city"),
         item.get("job_state"),
@@ -78,9 +166,10 @@ def _format_location(item: dict[str, Any]) -> str:
 
 
 def _format_compensation(item: dict[str, Any]) -> str:
-    salary = item.get("job_salary")
-    if isinstance(salary, str) and salary.strip():
-        return salary.strip()
+    for key in ("job_salary_string", "job_salary"):
+        salary = item.get(key)
+        if isinstance(salary, str) and salary.strip():
+            return salary.strip()
 
     minimum = item.get("job_min_salary")
     maximum = item.get("job_max_salary")
@@ -108,7 +197,15 @@ def _format_compensation(item: dict[str, Any]) -> str:
     return "Salary not listed"
 
 
-def _to_job_result(item: dict[str, Any]) -> JobSearchResult | None:
+def summarize(text: str, limit: int = SUMMARY_CHARS) -> str:
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return f"{cut}…"
+
+
+def _to_stored_job(item: dict[str, Any]) -> StoredJob | None:
     job_id = item.get("job_id")
     title = item.get("job_title")
     company = item.get("employer_name")
@@ -120,13 +217,13 @@ def _to_job_result(item: dict[str, Any]) -> JobSearchResult | None:
     ):
         return None
 
-    description = item.get("job_description")
-    summary = (
-        description.strip()[:800]
-        if isinstance(description, str) and description.strip()
-        else "Job description not provided."
+    raw_description = item.get("job_description")
+    description = (
+        raw_description.strip()[:MAX_STORED_DESCRIPTION_CHARS]
+        if isinstance(raw_description, str)
+        else ""
     )
-    return JobSearchResult(
+    return StoredJob(
         id=str(job_id),
         roleTitle=str(title),
         company=str(company),
@@ -134,107 +231,243 @@ def _to_job_result(item: dict[str, Any]) -> JobSearchResult | None:
         source=str(publisher),
         compensation=_format_compensation(item),
         foundAt=str(item.get("job_posted_at_datetime_utc") or "Recently"),
-        jobSummary=summary,
+        jobSummary=(
+            summarize(description) if description else "Job description not provided."
+        ),
         applyUrl=str(apply_url),
+        description=description,
     )
+
+
+def _base_url() -> str:
+    return (os.getenv("JSEARCH_BASE_URL", "").strip() or DEFAULT_JSEARCH_BASE_URL).rstrip("/")
+
+
+def build_search_params(query: str, country: str, filters: SearchFilters) -> dict[str, str]:
+    """Request parameters for search-v2. The query only carries role and place;
+    everything else is one of JSearch's own filters."""
+    params = {
+        "query": query,
+        "num_pages": "1",
+        "country": country,
+        "date_posted": filters.datePosted,
+        "fields": RESULT_FIELDS,
+    }
+    if filters.workMode == "remote":
+        params["work_from_home"] = "true"
+    if filters.employmentTypes:
+        params["employment_types"] = ",".join(filters.employmentTypes)
+    if filters.experience:
+        params["job_requirements"] = ",".join(filters.experience)
+    if filters.radiusKm:
+        params["radius"] = str(filters.radiusKm)
+    if filters.excludedPublishers:
+        params["exclude_job_publishers"] = ",".join(filters.excludedPublishers)
+    return params
+
+
+def _raise_for_status(response: httpx.Response, what: str) -> None:
+    status = response.status_code
+    if status < 400:
+        return
+    log.warning("JSearch %s failed: HTTP %s: %s", what, status, short(response.text))
+    if status in (401, 403):
+        raise JobSearchError(
+            "JSearch rejected the API key. Check that JSEARCH_API_KEY in the backend "
+            "settings is your OpenWeb Ninja key and that its JSearch plan is active.",
+            status_code=502,
+        )
+    if status in (402, 429):
+        raise JobSearchError(
+            "JSearch is temporarily busy or this key has used up its quota. "
+            "Please try again later.",
+            status_code=429,
+        )
+    raise JobSearchError(
+        "JSearch could not complete this search. Please try again.",
+        status_code=502,
+    )
+
+
+def _read_body(response: httpx.Response, what: str) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError as exc:
+        log.warning("JSearch %s returned a body that is not JSON", what)
+        raise JobSearchError(
+            "JSearch returned unreadable search data. Please try again.",
+            status_code=502,
+        ) from exc
+    if not isinstance(body, dict) or body.get("status") != "OK":
+        log.warning("JSearch %s returned an unexpected body: %s", what, short(body, 300))
+        raise JobSearchError(
+            "JSearch returned no usable search data. Please try again.",
+            status_code=502,
+        )
+    return body
+
+
+def _fetch_role(
+    client: httpx.Client,
+    api_key: str,
+    params: dict[str, str],
+) -> list[dict[str, Any]]:
+    what = f"search for {params['query']!r}"
+    response = client.get(
+        f"{_base_url()}/search-v2",
+        headers={"x-api-key": api_key},
+        params=params,
+    )
+    _raise_for_status(response, what)
+    body = _read_body(response, what)
+    data = body.get("data")
+    # search-v2 nests the list under data.jobs; the older endpoint returned a list.
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    items = [item for item in jobs if isinstance(item, dict)] if isinstance(jobs, list) else []
+    log.info(
+        "JSearch %s ok: HTTP %s, %d results (filters: %s)",
+        what, response.status_code, len(items),
+        {key: value for key, value in params.items() if key not in ("query", "fields")},
+    )
+    return items
+
+
+def _is_excluded(publisher: str, link: str, excluded: list[str]) -> bool:
+    return bool(excluded) and matches_preferred_source(publisher, link, excluded)
 
 
 def search_jsearch_jobs(
     roles: list[str],
     profile_location: str,
     preferred_sources: list[str],
+    filters: SearchFilters | None = None,
     max_results: int = 10,
-) -> list[JobSearchResult]:
+    max_requests: int = 2,
+) -> SearchOutcome:
+    """Search JSearch with one request per role, up to max_requests.
+
+    Filters go to JSearch as request parameters. Preferred sources no longer
+    remove results; when a job is listed on one of them, its apply link is
+    used. Every outbound request is counted in the outcome (or on the raised
+    error), so the caller can charge the user's search limit accurately.
+    """
+    filters = filters or SearchFilters()
     api_key = os.getenv("JSEARCH_API_KEY", "").strip()
     if not api_key:
+        log.error("JSearch search skipped: JSEARCH_API_KEY is not set")
         raise JobSearchError(
             "Job search is not configured. Add JSEARCH_API_KEY to the backend environment.",
             status_code=503,
         )
 
-    host = os.getenv("JSEARCH_API_HOST", "jsearch.p.rapidapi.com").strip()
     location = _location_from_profile(profile_location)
-    country = _country_code(location)
-    source_names = ", ".join(preferred_sources[:3])
-    jobs: list[JobSearchResult] = []
+    country = search_country(profile_location, filters)
+    roles_to_search = roles[: max(0, max_requests)]
+
+    requests_made = 0
+    searched_roles: list[str] = []
+    failed_role: str | None = None
+    failure: JobSearchError | None = None
+    jobs: list[StoredJob] = []
     seen_ids: set[str] = set()
+    dropped_onsite = 0
 
-    try:
-        with httpx.Client(timeout=15.0) as client:
-            for role in roles[:2]:
-                query = f"{role} in {location}"
-                if source_names:
-                    query = f"{query} from {source_names}"
-                response = client.get(
-                    f"https://{host}/search",
-                    headers={
-                        "X-RapidAPI-Key": api_key,
-                        "X-RapidAPI-Host": host,
-                    },
-                    params={
-                        "query": query,
-                        "page": "1",
-                        "num_pages": "1",
-                        "country": country,
-                    },
+    with httpx.Client(timeout=20.0) as client:
+        for role in roles_to_search:
+            requests_made += 1
+            params = build_search_params(f"{role} in {location}", country, filters)
+            try:
+                items = _fetch_role(client, api_key, params)
+            except JobSearchError as exc:
+                failure, failed_role = exc, role
+                break
+            except httpx.RequestError as exc:
+                log.warning("JSearch could not connect: %s: %s", type(exc).__name__, short(exc))
+                failure = JobSearchError(
+                    "JSearch could not be reached. Check your connection and try again.",
+                    status_code=502,
                 )
+                failed_role = role
+                break
+            searched_roles.append(role)
+            for item in items:
+                if filters.workMode == "onsite" and item.get("job_is_remote"):
+                    dropped_onsite += 1
+                    continue
+                job = _to_stored_job(item)
+                if job is None or job.id in seen_ids:
+                    continue
+                if _is_excluded(job.source, job.applyUrl, filters.excludedPublishers):
+                    continue
+                seen_ids.add(job.id)
+                listing = preferred_listing(item, preferred_sources)
+                if listing is not None:
+                    job.source, job.applyUrl = listing
+                job.sourceMatched = listing is not None
+                jobs.append(job)
 
-                if response.status_code == 429:
-                    raise JobSearchError(
-                        "JSearch is temporarily busy or has reached its usage limit. "
-                        "Please try again later.",
-                        status_code=429,
-                    )
-                if response.status_code in (401, 403):
-                    raise JobSearchError(
-                        "JSearch rejected the backend credentials. Check JSEARCH_API_KEY "
-                        "and JSEARCH_API_HOST.",
-                        status_code=503,
-                    )
-                if response.status_code >= 400:
-                    raise JobSearchError(
-                        "JSearch could not complete this search. Please try again.",
-                        status_code=502,
-                    )
+    if failure is not None and not searched_roles:
+        failure.requests_made = requests_made
+        raise failure
 
-                body = response.json()
-                if not isinstance(body, dict):
-                    raise JobSearchError(
-                        "JSearch returned unreadable search data. Please try again.",
-                        status_code=502,
-                    )
-                if body.get("status") != "OK":
-                    raise JobSearchError(
-                        "JSearch returned no usable search data. Please try again.",
-                        status_code=502,
-                    )
+    notices: list[str] = []
+    if failure is not None and failed_role is not None:
+        notices.append(
+            f"The search for “{failed_role}” failed ({failure}), so these results "
+            f"only cover {', '.join(searched_roles)}."
+        )
+    if not jobs:
+        notices.append(
+            "No jobs matched your search filters. Try widening them in Work Preferences, "
+            "for example a longer date range or more job types."
+        )
+    elif dropped_onsite:
+        notices.append(f"Left out {dropped_onsite} remote listings because you chose on-site only.")
 
-                for item in body.get("data", []):
-                    if not isinstance(item, dict):
-                        continue
-                    publisher = item.get("job_publisher")
-                    if not isinstance(publisher, str) or not _matches_preferred_source(
-                        publisher, preferred_sources
-                    ):
-                        continue
-                    result = _to_job_result(item)
-                    if result is None or result.id in seen_ids:
-                        continue
-                    seen_ids.add(result.id)
-                    jobs.append(result)
-                    if len(jobs) >= max_results:
-                        break
-                if len(jobs) >= max_results:
-                    break
-    except httpx.RequestError as exc:
-        raise JobSearchError(
-            "JSearch could not be reached. Check your connection and try again.",
-            status_code=502,
-        ) from exc
-    except ValueError as exc:
-        raise JobSearchError(
-            "JSearch returned unreadable search data. Please try again.",
-            status_code=502,
-        ) from exc
+    log.info(
+        "JSearch outcome: %d requests, %d jobs kept, %d on a preferred site",
+        requests_made, len(jobs), sum(job.sourceMatched for job in jobs),
+    )
+    return SearchOutcome(
+        jobs=jobs[:max_results],
+        requests_made=requests_made,
+        notice=" ".join(notices) or None,
+    )
 
-    return jobs
+
+def fetch_job_description(job_id: str, country: str = "") -> str | None:
+    """Fetch one job's full description from the job-details endpoint.
+
+    Used only for jobs stored before full descriptions were kept, and only
+    when the user builds a pack for one. Returns None instead of raising, so
+    the pack can still be built from the stored summary.
+    """
+    api_key = os.getenv("JSEARCH_API_KEY", "").strip()
+    if not api_key:
+        return None
+    params = {"job_id": job_id, "fields": "job_id,job_description"}
+    if country:
+        params["country"] = country
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            response = client.get(
+                f"{_base_url()}/job-details",
+                headers={"x-api-key": api_key},
+                params=params,
+            )
+        _raise_for_status(response, "job details")
+        body = _read_body(response, "job details")
+    except (JobSearchError, httpx.RequestError) as exc:
+        log.warning(
+            "JSearch job details for job %s not used: %s: %s",
+            job_id[:40], type(exc).__name__, short(exc),
+        )
+        return None
+    data = body.get("data")
+    item = data[0] if isinstance(data, list) and data else data
+    description = item.get("job_description") if isinstance(item, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        log.info("JSearch job details for job %s had no description", job_id[:40])
+        return None
+    log.info("JSearch job details ok for job %s: %d characters", job_id[:40], len(description))
+    return description.strip()[:MAX_STORED_DESCRIPTION_CHARS]

@@ -14,7 +14,8 @@ export interface EducationItem {
   id: string;
   institution: string;
   degree: string;
-  period: string;
+  startDate: string;
+  endDate: string;
   details: string;
 }
 
@@ -22,7 +23,8 @@ export interface ExperienceItem {
   id: string;
   role: string;
   company: string;
-  period: string;
+  startDate: string;
+  endDate: string;
   highlights: string[];
 }
 
@@ -32,6 +34,14 @@ export interface ProjectItem {
   summary: string;
   url: string;
   stack: string;
+  startDate: string;
+  endDate: string;
+}
+
+export interface OtherLink {
+  id: string;
+  label: string;
+  url: string;
 }
 
 export interface PersonalStory {
@@ -55,7 +65,7 @@ export interface MasterProfile {
   onlinePresence: {
     github: string;
     portfolio: string;
-    otherLinks: { id: string; label: string; url: string }[];
+    otherLinks: OtherLink[];
     projects: ProjectItem[];
   };
   direction: {
@@ -66,6 +76,25 @@ export interface MasterProfile {
     stories: PersonalStory[];
     writingVoice: string;
   };
+}
+
+export type WorkMode = 'any' | 'remote' | 'onsite';
+export type EmploymentType = 'FULLTIME' | 'PARTTIME' | 'CONTRACTOR' | 'INTERN';
+export type DatePosted = 'all' | 'today' | '3days' | 'week' | 'month';
+export type ExperienceRequirement =
+  | 'under_3_years_experience'
+  | 'more_than_3_years_experience'
+  | 'no_experience'
+  | 'no_degree';
+
+export interface SearchFilters {
+  workMode: WorkMode;
+  employmentTypes: EmploymentType[];
+  datePosted: DatePosted;
+  country: string;
+  radiusKm: number | null;
+  excludedPublishers: string[];
+  experience: ExperienceRequirement[];
 }
 
 export interface WorkPreferences {
@@ -82,6 +111,7 @@ export interface WorkPreferences {
     count: number;
     period: 'day' | 'hour';
   };
+  searchFilters: SearchFilters;
   reviewBeforeSend: boolean;
 }
 
@@ -95,13 +125,16 @@ export interface JobSearchResult {
   foundAt: string;
   jobSummary: string;
   applyUrl: string;
+  sourceMatched: boolean;
 }
 
 export interface JobSearchResponse {
   jobs: JobSearchResult[];
+  newCount: number;
   searchedSources: string[];
   searchesUsed: number;
   searchesLimit: number;
+  notice: string | null;
 }
 
 export interface ScoredJob extends JobSearchResult {
@@ -110,15 +143,21 @@ export interface ScoredJob extends JobSearchResult {
   passes: boolean;
   packReady: boolean;
   applicationPack: ApplicationPack | null;
+  cvPdfUrl: string | null;
+  coverLetterPdfUrl: string | null;
+  reviewNotes: string[];
 }
 
 export interface JobFeedResponse {
   applications: ScoredJob[];
   secondLook: ScoredJob[];
+  scoredNow: number;
+  remainingToScore: number;
+  notice: string | null;
 }
 
 export type ApplicationStatus = 'ready_for_review' | 'sent';
-export type FitLevel = 'Strong fit' | 'Good fit';
+export type FitLevel = 'Strong fit' | 'Good fit' | 'Your pick';
 
 export interface TailoredCvSection {
   heading: string;
@@ -155,6 +194,13 @@ export interface ApplicationPackResponse {
   pack: ApplicationPack;
   cvPdfUrl: string;
   coverLetterPdfUrl: string | null;
+  reviewNotes: string[];
+  notice: string | null;
+}
+
+export interface PackRequestOptions {
+  includeCoverLetter?: boolean;
+  regenerate?: boolean;
 }
 
 export interface JobApplication {
@@ -179,6 +225,7 @@ export interface JobApplication {
   generatedAt?: number;
   cvPdfUrl?: string;
   coverLetterPdfUrl?: string | null;
+  reviewNotes: string[];
   emphasizedFromProfile: string[];
   tailoredCv: TailoredCv;
   coverLetter: string;

@@ -2,25 +2,23 @@ import React, { useRef, useState } from 'react';
 import {
   FileUp,
   Check,
-  Plus,
-  Trash2,
   ArrowRight,
   ArrowLeft,
   Loader2,
   FileText,
-  ExternalLink,
   RotateCcw,
 } from 'lucide-react';
+import { CvParseDiff, MasterProfile, ProfileThemeId } from '../types/eddie';
 import {
-  CvParseDiff,
-  EducationItem,
-  ExperienceItem,
-  MasterProfile,
-  PersonalStory,
-  ProfileThemeId,
-  ProjectItem,
-} from '../types/eddie';
-import { getEddieReaction } from '../services/eddieService';
+  formatPeriod,
+  EducationSection,
+  ExperienceSection,
+  LinksSection,
+  ProjectsSection,
+  SkillsPicker,
+  StoriesSection,
+} from './profile/ProfileSections';
+import { getEddieReaction } from '../services/profileReactions';
 import { parseCv } from '../services/backendApi';
 
 interface MasterProfileViewProps {
@@ -111,11 +109,6 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
   const [cvError, setCvError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Small inline add-inputs
-  const [newSkill, setNewSkill] = useState('');
-  const [newLinkLabel, setNewLinkLabel] = useState('');
-  const [newLinkUrl, setNewLinkUrl] = useState('');
-
   const currentThemeIndex = THEMES.findIndex((t) => t.id === activeTheme);
   const currentThemeMeta = THEMES[currentThemeIndex];
   const reaction = getEddieReaction(activeTheme, profile);
@@ -199,222 +192,14 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
     setReviewJsonError('');
   };
 
-  // --- Basics helpers ---
-  const handleAddSkill = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newSkill.trim();
-    if (!trimmed) return;
-    if (!profile.basics.skills.includes(trimmed)) {
-      onChangeProfile({
-        ...profile,
-        basics: {
-          ...profile.basics,
-          skills: [...profile.basics.skills, trimmed],
-        },
-      });
-    }
-    setNewSkill('');
-  };
+  const setBasics = (patch: Partial<MasterProfile['basics']>) =>
+    onChangeProfile({ ...profile, basics: { ...profile.basics, ...patch } });
 
-  const handleRemoveSkill = (skillToRemove: string) => {
+  const setOnlinePresence = (patch: Partial<MasterProfile['onlinePresence']>) =>
     onChangeProfile({
       ...profile,
-      basics: {
-        ...profile.basics,
-        skills: profile.basics.skills.filter((s) => s !== skillToRemove),
-      },
+      onlinePresence: { ...profile.onlinePresence, ...patch },
     });
-  };
-
-  const handleUpdateExperience = (
-    id: string,
-    patch: Partial<ExperienceItem>
-  ) => {
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        workExperience: profile.basics.workExperience.map((item) =>
-          item.id === id ? { ...item, ...patch } : item
-        ),
-      },
-    });
-  };
-
-  const handleAddExperience = () => {
-    const nextItem: ExperienceItem = {
-      id: `exp-${Date.now()}`,
-      role: '',
-      company: '',
-      period: '',
-      highlights: [''],
-    };
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        workExperience: [nextItem, ...profile.basics.workExperience],
-      },
-    });
-  };
-
-  const handleRemoveExperience = (id: string) => {
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        workExperience: profile.basics.workExperience.filter((item) => item.id !== id),
-      },
-    });
-  };
-
-  const handleUpdateEducation = (id: string, patch: Partial<EducationItem>) => {
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        education: profile.basics.education.map((item) =>
-          item.id === id ? { ...item, ...patch } : item
-        ),
-      },
-    });
-  };
-
-  const handleAddEducation = () => {
-    const nextEdu: EducationItem = {
-      id: `edu-${Date.now()}`,
-      institution: '',
-      degree: '',
-      period: '',
-      details: '',
-    };
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        education: [...profile.basics.education, nextEdu],
-      },
-    });
-  };
-
-  const handleRemoveEducation = (id: string) => {
-    onChangeProfile({
-      ...profile,
-      basics: {
-        ...profile.basics,
-        education: profile.basics.education.filter((item) => item.id !== id),
-      },
-    });
-  };
-
-  // --- Online presence helpers ---
-  const handleAddOtherLink = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newLinkLabel.trim() || !newLinkUrl.trim()) return;
-    onChangeProfile({
-      ...profile,
-      onlinePresence: {
-        ...profile.onlinePresence,
-        otherLinks: [
-          ...profile.onlinePresence.otherLinks,
-          {
-            id: `link-${Date.now()}`,
-            label: newLinkLabel.trim(),
-            url: newLinkUrl.trim(),
-          },
-        ],
-      },
-    });
-    setNewLinkLabel('');
-    setNewLinkUrl('');
-  };
-
-  const handleRemoveOtherLink = (id: string) => {
-    onChangeProfile({
-      ...profile,
-      onlinePresence: {
-        ...profile.onlinePresence,
-        otherLinks: profile.onlinePresence.otherLinks.filter((l) => l.id !== id),
-      },
-    });
-  };
-
-  const handleUpdateProject = (id: string, patch: Partial<ProjectItem>) => {
-    onChangeProfile({
-      ...profile,
-      onlinePresence: {
-        ...profile.onlinePresence,
-        projects: profile.onlinePresence.projects.map((p) =>
-          p.id === id ? { ...p, ...patch } : p
-        ),
-      },
-    });
-  };
-
-  const handleAddProject = () => {
-    const nextProject: ProjectItem = {
-      id: `proj-${Date.now()}`,
-      name: '',
-      summary: '',
-      url: '',
-      stack: '',
-    };
-    onChangeProfile({
-      ...profile,
-      onlinePresence: {
-        ...profile.onlinePresence,
-        projects: [nextProject, ...profile.onlinePresence.projects],
-      },
-    });
-  };
-
-  const handleRemoveProject = (id: string) => {
-    onChangeProfile({
-      ...profile,
-      onlinePresence: {
-        ...profile.onlinePresence,
-        projects: profile.onlinePresence.projects.filter((p) => p.id !== id),
-      },
-    });
-  };
-
-  // --- Personal stories helpers ---
-  const handleUpdateStory = (id: string, patch: Partial<PersonalStory>) => {
-    onChangeProfile({
-      ...profile,
-      personal: {
-        ...profile.personal,
-        stories: profile.personal.stories.map((s) =>
-          s.id === id ? { ...s, ...patch } : s
-        ),
-      },
-    });
-  };
-
-  const handleAddStory = () => {
-    const nextStory: PersonalStory = {
-      id: `story-${Date.now()}`,
-      title: '',
-      story: '',
-    };
-    onChangeProfile({
-      ...profile,
-      personal: {
-        ...profile.personal,
-        stories: [...profile.personal.stories, nextStory],
-      },
-    });
-  };
-
-  const handleRemoveStory = (id: string) => {
-    onChangeProfile({
-      ...profile,
-      personal: {
-        ...profile.personal,
-        stories: profile.personal.stories.filter((s) => s.id !== id),
-      },
-    });
-  };
 
   // Review & Correct Screen after uploading CV PDF
   if (cvDiff && reviewDraft) {
@@ -507,6 +292,75 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 }
                 className="w-full rounded-xl bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2B3939] px-3.5 py-2.5 text-sm text-[#1C2424] dark:text-[#EDF2F2] focus:border-[#0F5C5B] dark:focus:border-[#4AD2C5] outline-none"
               />
+            </div>
+
+            <div className="pb-6 border-b border-[#E4E0D5] dark:border-[#243030] space-y-4">
+              <p className="text-xs font-semibold text-[#5A6767] dark:text-[#96A5A5]">
+                What will be in your profile after you confirm
+              </p>
+              {(
+                [
+                  [
+                    'Work experience',
+                    reviewDraft.basics.workExperience.map((item) => ({
+                      id: item.id,
+                      title: item.role,
+                      meta: [item.company, formatPeriod(item.startDate, item.endDate)]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })),
+                  ],
+                  [
+                    'Education',
+                    reviewDraft.basics.education.map((item) => ({
+                      id: item.id,
+                      title: item.degree,
+                      meta: [item.institution, formatPeriod(item.startDate, item.endDate)]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })),
+                  ],
+                  [
+                    'Projects',
+                    reviewDraft.onlinePresence.projects.map((item) => ({
+                      id: item.id,
+                      title: item.name,
+                      meta: [item.stack, formatPeriod(item.startDate, item.endDate)]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })),
+                  ],
+                ] as const
+              ).map(([heading, entries]) => (
+                <div key={heading}>
+                  <p className="text-xs font-medium text-[#1C2424] dark:text-[#EDF2F2]">
+                    {heading}
+                  </p>
+                  {entries.length === 0 ? (
+                    <p className="text-xs italic text-[#7A8888] dark:text-[#7D8E8E]">None</p>
+                  ) : (
+                    <ul className="mt-1 space-y-1">
+                      {entries.map((entry) => (
+                        <li key={entry.id} className="text-xs">
+                          <span className="font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
+                            {entry.title || 'Untitled'}
+                          </span>
+                          {entry.meta && (
+                            <span className="text-[#617070] dark:text-[#91A0A0]">
+                              {' '}
+                              · {entry.meta}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
+              <p className="text-[11px] text-[#6B7979] dark:text-[#869797]">
+                After confirming you can edit any entry from its section, or correct it in the
+                JSON below first.
+              </p>
             </div>
 
             {/* Links & learning review */}
@@ -638,7 +492,7 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5">
-              {profile.location} · {profile.email}
+              {[profile.location, profile.email].filter(Boolean).join(' · ')}
             </p>
           </div>
         </div>
@@ -775,203 +629,20 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 />
               </section>
 
-              {/* Work Experience */}
-              <section className="pb-8 border-b border-[#E4E0D5] dark:border-[#243030]">
-                <div className="flex items-center justify-between gap-4 mb-4">
-                  <div>
-                    <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                      Work experience
-                    </h4>
-                    <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5">
-                      Internships, full-time roles, or freelance client builds.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddExperience}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add role</span>
-                  </button>
-                </div>
+              <ExperienceSection
+                items={profile.basics.workExperience}
+                onChange={(workExperience) => setBasics({ workExperience })}
+              />
 
-                <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
-                  {profile.basics.workExperience.map((exp) => (
-                    <div key={exp.id} className="py-5 first:pt-1 last:pb-0 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <input
-                          type="text"
-                          value={exp.role}
-                          aria-label="Role title"
-                          onChange={(e) =>
-                            handleUpdateExperience(exp.id, { role: e.target.value })
-                          }
-                          className="flex-1 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={exp.company}
-                          aria-label="Company name"
-                          onChange={(e) =>
-                            handleUpdateExperience(exp.id, { company: e.target.value })
-                          }
-                          className="sm:w-44 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={exp.period}
-                          aria-label="Time period"
-                          onChange={(e) =>
-                            handleUpdateExperience(exp.id, { period: e.target.value })
-                          }
-                          className="sm:w-36 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-xs font-mono text-[#5A6767] dark:text-[#98A7A7] outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveExperience(exp.id)}
-                          aria-label={`Remove ${exp.role}`}
-                          className="p-1.5 rounded-lg text-[#7D8A8A] hover:text-red-600 dark:hover:text-red-400 transition-colors self-start sm:self-center cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <textarea
-                        rows={3}
-                        value={exp.highlights.join('\n')}
-                        aria-label="Role highlights"
-                        onChange={(e) =>
-                          handleUpdateExperience(exp.id, {
-                            highlights: e.target.value.split('\n'),
-                          })
-                        }
-                        placeholder="One factual highlight per line"
-                        className="w-full rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs leading-relaxed text-[#384444] dark:text-[#C4D0D0] outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </section>
+              <EducationSection
+                items={profile.basics.education}
+                onChange={(education) => setBasics({ education })}
+              />
 
-              {/* Education */}
-              <section className="pb-8 border-b border-[#E4E0D5] dark:border-[#243030]">
-                <div className="flex items-center justify-between gap-4 mb-4">
-                  <div>
-                    <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                      Education
-                    </h4>
-                    <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5">
-                      Degrees, bootcamps, or structured foundations.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddEducation}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add education</span>
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
-                  {profile.basics.education.map((edu) => (
-                    <div key={edu.id} className="py-4 first:pt-1 last:pb-0 space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <input
-                          type="text"
-                          value={edu.degree}
-                          aria-label="Degree or certificate"
-                          onChange={(e) =>
-                            handleUpdateEducation(edu.id, { degree: e.target.value })
-                          }
-                          className="flex-1 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={edu.institution}
-                          aria-label="Institution"
-                          onChange={(e) =>
-                            handleUpdateEducation(edu.id, { institution: e.target.value })
-                          }
-                          className="sm:w-52 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={edu.period}
-                          aria-label="Period"
-                          onChange={(e) =>
-                            handleUpdateEducation(edu.id, { period: e.target.value })
-                          }
-                          className="sm:w-28 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-xs font-mono text-[#5A6767] dark:text-[#98A7A7] outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveEducation(edu.id)}
-                          aria-label={`Remove ${edu.degree}`}
-                          className="p-1.5 rounded-lg text-[#7D8A8A] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        value={edu.details}
-                        aria-label="Education details"
-                        onChange={(e) =>
-                          handleUpdateEducation(edu.id, { details: e.target.value })
-                        }
-                        className="w-full rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-xs text-[#384444] dark:text-[#C4D0D0] outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Skills */}
-              <section>
-                <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                  Skills
-                </h4>
-                <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5 mb-3">
-                  Eddie reorders this list to match each role—never adds tools you don't know.
-                </p>
-
-                <div className="flex flex-wrap gap-2 mb-3">
-                  {profile.basics.skills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EFECE3] dark:bg-[#182222] border border-[#DED9CC] dark:border-[#2A3838] text-xs font-medium text-[#1C2424] dark:text-[#DCE6E6]"
-                    >
-                      <span>{skill}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveSkill(skill)}
-                        aria-label={`Remove ${skill}`}
-                        className="text-[#788686] hover:text-[#1C2424] dark:hover:text-white cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAddSkill} className="flex items-center gap-2 max-w-sm">
-                  <input
-                    type="text"
-                    value={newSkill}
-                    onChange={(e) => setNewSkill(e.target.value)}
-                    placeholder="Add a skill (e.g. Vitest)"
-                    className="flex-1 rounded-xl bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] text-[#FAF9F5] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </form>
-              </section>
+              <SkillsPicker
+                skills={profile.basics.skills}
+                onChange={(skills) => setBasics({ skills })}
+              />
             </div>
           )}
 
@@ -1027,144 +698,15 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
                 </div>
               </section>
 
-              {/* Other Links */}
-              <section className="pb-8 border-b border-[#E4E0D5] dark:border-[#243030]">
-                <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                  Other links
-                </h4>
-                <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5 mb-4">
-                  LinkedIn, technical articles, or talks Eddie can drop into cover letters.
-                </p>
+              <LinksSection
+                items={profile.onlinePresence.otherLinks}
+                onChange={(otherLinks) => setOnlinePresence({ otherLinks })}
+              />
 
-                <div className="space-y-2.5 mb-4">
-                  {profile.onlinePresence.otherLinks.map((link) => (
-                    <div
-                      key={link.id}
-                      className="flex items-center justify-between gap-3 py-2 border-b border-[#ECE8DD] dark:border-[#202B2B] last:border-b-0"
-                    >
-                      <div className="flex items-center gap-3 min-w-0 text-sm">
-                        <span className="font-medium text-[#1C2424] dark:text-[#EDF2F2] shrink-0">
-                          {link.label}
-                        </span>
-                        <span className="text-xs text-[#617070] dark:text-[#91A0A0] truncate">
-                          {link.url}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveOtherLink(link.id)}
-                        aria-label={`Remove ${link.label}`}
-                        className="p-1.5 rounded-lg text-[#7D8A8A] hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                <form
-                  onSubmit={handleAddOtherLink}
-                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={newLinkLabel}
-                    onChange={(e) => setNewLinkLabel(e.target.value)}
-                    placeholder="Label (e.g. Substack)"
-                    className="sm:w-44 rounded-xl bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                  />
-                  <input
-                    type="url"
-                    value={newLinkUrl}
-                    onChange={(e) => setNewLinkUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="flex-1 rounded-xl bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F5C5B] text-[#FAF9F5] hover:bg-[#0B4A49] dark:bg-[#1B7F7A] transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Add link
-                  </button>
-                </form>
-              </section>
-
-              {/* Projects */}
-              <section>
-                <div className="flex items-center justify-between gap-4 mb-4">
-                  <div>
-                    <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                      Projects
-                    </h4>
-                    <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5">
-                      Real builds Eddie can reorder to match AI, fintech, or UI roles.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddProject}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add project</span>
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
-                  {profile.onlinePresence.projects.map((proj) => (
-                    <div key={proj.id} className="py-5 first:pt-1 last:pb-0 space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <input
-                          type="text"
-                          value={proj.name}
-                          aria-label="Project name"
-                          onChange={(e) =>
-                            handleUpdateProject(proj.id, { name: e.target.value })
-                          }
-                          className="sm:w-48 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={proj.stack}
-                          aria-label="Project stack"
-                          onChange={(e) =>
-                            handleUpdateProject(proj.id, { stack: e.target.value })
-                          }
-                          className="flex-1 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-xs text-[#5A6767] dark:text-[#98A7A7] outline-none"
-                        />
-                        <div className="flex items-center gap-1.5">
-                          <a
-                            href={proj.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open ${proj.name}`}
-                            className="p-1.5 rounded-lg text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424]"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveProject(proj.id)}
-                            aria-label={`Remove ${proj.name}`}
-                            className="p-1.5 rounded-lg text-[#7D8A8A] hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={proj.summary}
-                        aria-label="Project summary"
-                        onChange={(e) =>
-                          handleUpdateProject(proj.id, { summary: e.target.value })
-                        }
-                        className="w-full rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs leading-relaxed text-[#384444] dark:text-[#C4D0D0] outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </section>
+              <ProjectsSection
+                items={profile.onlinePresence.projects}
+                onChange={(projects) => setOnlinePresence({ projects })}
+              />
             </div>
           )}
 
@@ -1225,62 +767,12 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
           {/* THEME 4: YOU */}
           {activeTheme === 'personal' && (
             <div className="space-y-9">
-              <section className="pb-8 border-b border-[#E4E0D5] dark:border-[#243030]">
-                <div className="flex items-center justify-between gap-4 mb-4">
-                  <div>
-                    <h4 className="font-display text-base font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                      A few personal stories
-                    </h4>
-                    <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-0.5">
-                      Moments that show how you think when something breaks or feels clumsy.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddStory}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add story</span>
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[#E4E0D5] dark:divide-[#243030]">
-                  {profile.personal.stories.map((story) => (
-                    <div key={story.id} className="py-5 first:pt-1 last:pb-0 space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={story.title}
-                          aria-label="Story title"
-                          onChange={(e) =>
-                            handleUpdateStory(story.id, { title: e.target.value })
-                          }
-                          className="flex-1 rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-1.5 text-sm font-medium text-[#1C2424] dark:text-[#EDF2F2] outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveStory(story.id)}
-                          aria-label={`Remove ${story.title}`}
-                          className="p-1.5 rounded-lg text-[#7D8A8A] hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <textarea
-                        rows={3}
-                        value={story.story}
-                        aria-label="Story details"
-                        onChange={(e) =>
-                          handleUpdateStory(story.id, { story: e.target.value })
-                        }
-                        placeholder="Write this the way you'd tell a friend..."
-                        className="w-full rounded-lg bg-white dark:bg-[#161F1F] border border-[#DFDBD0] dark:border-[#2A3838] px-3 py-2 text-xs leading-relaxed text-[#384444] dark:text-[#C4D0D0] outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </section>
+              <StoriesSection
+                items={profile.personal.stories}
+                onChange={(stories) =>
+                  onChangeProfile({ ...profile, personal: { ...profile.personal, stories } })
+                }
+              />
 
               <section>
                 <label
@@ -1398,8 +890,8 @@ export const MasterProfileView: React.FC<MasterProfileViewProps> = ({
             <div className="pt-4 border-t border-[#E2DED2] dark:border-[#253232] flex items-start gap-2 text-xs text-[#617070] dark:text-[#8B9C9C]">
               <RotateCcw className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#C46D28] dark:text-[#E3944E]" />
               <span>
-                Eddie only reorders, emphasizes, and rewords what is here. He never invents
-                experience.
+                Eddie picks and orders what is here and writes each summary fresh from it.
+                He never invents employers, titles, dates, skills or results.
               </span>
             </div>
           </div>

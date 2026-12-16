@@ -5,6 +5,7 @@ import {
   JobFeedResponse,
   JobSearchResponse,
   MasterProfile,
+  PackRequestOptions,
   WorkPreferences,
 } from '../types/eddie';
 
@@ -22,12 +23,48 @@ interface TokenResponse {
 
 export class BackendApiError extends Error {
   constructor(
-    message: string,
+    readonly detail: string,
     readonly status: number
   ) {
-    super(message);
+    super(
+      status > 0 ? `${detail} (error ${status})` : `${detail} (no response)`
+    );
     this.name = 'BackendApiError';
   }
+}
+
+function describeDetail(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) =>
+        item && typeof item === 'object' && 'msg' in item ? String(item.msg) : ''
+      )
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join('; ');
+  }
+  return `The backend request failed (${status}).`;
+}
+
+async function failedResponse(
+  method: string,
+  path: string,
+  response: Response
+): Promise<BackendApiError> {
+  const body = (await response.json().catch(() => null)) as
+    | { detail?: unknown }
+    | null;
+  const detail = describeDetail(body?.detail, response.status);
+  console.error(`Eddie API ${method} ${path} failed: ${response.status}`, detail);
+  return new BackendApiError(detail, response.status);
+}
+
+function unreachable(method: string, path: string, error: unknown): BackendApiError {
+  console.error(`Eddie API ${method} ${path} could not reach the backend`, error);
+  return new BackendApiError(
+    'Could not reach Eddie’s backend. Check that the API is running and try again.',
+    0
+  );
 }
 
 async function request<T>(
@@ -35,6 +72,7 @@ async function request<T>(
   options: RequestInit = {},
   token?: string
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -44,21 +82,12 @@ async function request<T>(
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
-  } catch {
-    throw new BackendApiError(
-      'Could not reach Eddie’s backend. Check that the API is running and try again.',
-      0
-    );
+  } catch (error) {
+    throw unreachable(method, path, error);
   }
 
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as
-      | { detail?: string }
-      | null;
-    throw new BackendApiError(
-      body?.detail ?? `The backend request failed (${response.status}).`,
-      response.status
-    );
+    throw await failedResponse(method, path, response);
   }
   return (await response.json()) as T;
 }
@@ -117,13 +146,16 @@ export function loadJobFeed(token: string): Promise<JobFeedResponse> {
 export function generateApplicationPack(
   token: string,
   jobId: string,
-  includeCoverLetter: boolean
+  options: PackRequestOptions
 ): Promise<ApplicationPackResponse> {
   return request(
     `/api/jobs/${encodeURIComponent(jobId)}/pack`,
     {
       method: 'POST',
-      body: JSON.stringify({ includeCoverLetter }),
+      body: JSON.stringify({
+        includeCoverLetter: options.includeCoverLetter ?? false,
+        regenerate: options.regenerate ?? false,
+      }),
     },
     token
   );
@@ -150,20 +182,11 @@ export async function downloadPackPdf(
     response = await fetch(`${API_BASE_URL}${path}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-  } catch {
-    throw new BackendApiError(
-      'Could not reach Eddie’s backend. Check that the API is running and try again.',
-      0
-    );
+  } catch (error) {
+    throw unreachable('GET', path, error);
   }
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as
-      | { detail?: string }
-      | null;
-    throw new BackendApiError(
-      body?.detail ?? `The PDF download failed (${response.status}).`,
-      response.status
-    );
+    throw await failedResponse('GET', path, response);
   }
   return response.blob();
 }
