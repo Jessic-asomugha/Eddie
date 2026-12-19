@@ -74,7 +74,7 @@ def make_job(job_id, **changes):
     fields = {
         "id": job_id,
         "roleTitle": "Web Developer",
-        "company": "Co",
+        "company": f"Co {job_id}",
         "location": "Lagos",
         "source": "Indeed",
         "compensation": "",
@@ -232,7 +232,7 @@ def item(job_id, publisher="Indeed", remote=False):
     return {
         "job_id": job_id,
         "job_title": "Web Developer",
-        "employer_name": "Co",
+        "employer_name": f"Co {job_id}",
         "job_publisher": publisher,
         "job_apply_link": f"https://{publisher.lower().replace(' ', '')}.com/{job_id}",
         "job_description": "Build websites.",

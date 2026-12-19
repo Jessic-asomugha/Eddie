@@ -365,7 +365,7 @@ def ninja_job(job_id, publisher, link, options=()):
     return {
         "job_id": job_id,
         "job_title": "React Developer",
-        "employer_name": "Co",
+        "employer_name": f"Co {job_id}",
         "job_publisher": publisher,
         "job_apply_link": link,
         "apply_options": [

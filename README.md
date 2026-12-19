@@ -92,9 +92,11 @@ Friendly errors are returned when the key is missing, Gemini is rate-limited, th
 ## Phase 3 live job search
 
 - `POST /api/jobs/search` uses the signed-in user's roles, location, and selected job sources.
-- JSearch is called through OpenWeb Ninja once per wanted role, limited to jobs posted in the last month, for at most two roles. Each outbound request counts as one search against `searchLimit`, including failed ones. If only one search is left, only the first role is searched.
+- Every wanted role is searched, once for jobs in the user's country and once for remote jobs (only one of the two when the work mode is remote or on-site only). On-site searches, and searches with a radius, use the user's city instead of the country. Vague one-word roles become job titles, such as "web" to "web developer"; the list is `ROLE_TITLES` in `job_search.py`.
+- Each outbound request counts as one search against `searchLimit`, including failed ones. When the limit cannot cover every search, local searches run before remote ones and the response says how many ran.
+- A job counts as a repeat when its title matches and so does its company or its link, because JSearch gives the same listing a new id on each search.
 - Search filters are saved in Work Preferences (`searchFilters`) and sent to JSearch's `search-v2` as request parameters: `work_from_home` (remote only), `employment_types`, `date_posted`, `country`, `radius`, `job_requirements` and `exclude_job_publishers`. The text query only carries the role and place. JSearch has no on-site filter, so "On-site only" removes remote listings after the search. Preferences saved before filters existed load with the defaults (any work mode, posted in the last month, country from the profile location).
-- Preferred sources no longer hide jobs. When a job is listed on one of them, Eddie uses that site's apply link.
+- Preferred sources no longer hide jobs. When a job is listed on one of them, Eddie uses that site's apply link and lists the job first.
 - The search response already includes each job's full description, which is stored for scoring and packs; list views get a short summary. Jobs saved before that change have only a short snippet: when you build a pack for one, Eddie fetches its full description once from JSearch's `job-details` endpoint (counted as one search) and stores it.
 - The response reports how many jobs are new (`newCount`) and any notice about partial results or filtering.
 
@@ -103,21 +105,23 @@ Friendly errors are returned when the key is missing, Gemini is rate-limited, th
 - `POST /api/jobs/score` scores up to 10 persisted jobs whose `scored_at` is empty and returns `remainingToScore`. The app shows a “Score next batch” button when more are waiting.
 - If Groq hits a rate limit partway, the jobs already scored are kept and the response carries a friendly notice instead of failing.
 - Groq receives the Master Profile (without avatar or email), Work Preferences, and the job description (capped at 6,000 characters) through the single `model_calls.py` module.
-- Groq returns a 0–100 score and one-line reason. The backend uses 70 as the pass threshold.
-- Passing jobs appear in Applications; lower-scoring jobs appear in Second Look.
+- Groq returns a 0–100 score and one-line reason. Scores of 40 and above go to Applications; set `FIT_SCORE_PASS_THRESHOLD` to move the cut-off. The scale is generous: 75–100 strong, 55–74 good with minor gaps, 40–54 worth a look, below 40 weak.
+- A Re-score button on the Applications screen clears the scores of jobs without a pack and scores them again in batches; jobs with a pack keep their score.
+- Passing jobs appear in Applications; lower-scoring jobs in the user's field appear in Second Look. Groq also says whether a job is in the user's field; low-scoring jobs outside it are kept in the database but hidden, and counted in `unrelatedCount`.
 - `GET /api/jobs/feed` reloads the saved score split.
 - Results are stored in `job_records`, so a job is never scored twice.
 - Groq errors and rate limits are shown as friendly messages with no retry loop.
 
 ## Phase 5 application packs
 
-- `POST /api/jobs/{job_id}/pack` generates a pack only when the user taps the generate button. Any scored job can be tailored, including Second Look jobs, which then move into Applications.
+- `POST /api/jobs/{job_id}/pack` generates a pack. After a search is scored, the app asks for packs for the three best new matches, stopping at the application limit or the first error; other packs are generated when the user taps. Any scored job can be tailored, including Second Look jobs, which then move into Applications.
 - Each generated or regenerated pack counts against `applicationLimit` (packs per hour or day).
 - Gemini receives the Master Profile, the job description (capped at 15,000 characters), and stored Groq fit notes.
 - After generation the pack is checked against the profile: skills, CV entries and bullets with numbers or links that are not in the profile are removed, and invented numbers or links in the summary or cover letter are flagged. The findings are shown with the pack as review notes.
 - Sending `{"includeCoverLetter": true}` for a pack without a letter writes only the letter. Sending `{"regenerate": true}` rebuilds the pack from the current profile.
 - A double tap returns the pack that was saved first instead of an error.
 - Gemini returns an overview, match/gap summary, what to expect, tailored CV, and optional cover letter.
+- When the job description gives an address to apply to, the pack also has an email (address, subject, message). The address is read from the description by code, never written by Gemini.
 - The backend creates CV and optional cover-letter PDFs with `reportlab`.
 - `GET /api/jobs/{job_id}/pack` returns the saved pack; a second generate request does not call Gemini again unless it asks for a missing cover letter or a regeneration.
 - PDFs use the bundled DejaVu Sans font, which covers Latin, Greek, Cyrillic, Arabic and Hebrew. Chinese, Japanese and Korean would need an additional font.

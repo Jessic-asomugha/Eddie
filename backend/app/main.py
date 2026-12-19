@@ -38,6 +38,8 @@ from .grounding import check_cover_letter_grounding, check_pack_grounding
 from .job_search import (
     JobSearchError,
     fetch_job_description,
+    plan_searches,
+    same_job_keys,
     search_country,
     search_jsearch_jobs,
 )
@@ -61,7 +63,7 @@ from .models import (
 )
 from .pdfs import create_cover_letter_pdf, create_cv_pdf
 from .rate_limit import auth_ip_limiter, failed_login_limiter
-from .tailoring import build_pack
+from .tailoring import application_email, build_pack
 from .schemas import (
     ApplicationPack,
     ApplicationPackResponse,
@@ -179,9 +181,23 @@ bearer_scheme = HTTPBearer(auto_error=False)
 MAX_CV_BYTES = 5 * 1024 * 1024
 MAX_CV_PAGES = 25
 MAX_CV_TEXT_CHARS = 60_000
-FIT_SCORE_PASS_THRESHOLD = 70
+DEFAULT_FIT_SCORE_PASS_THRESHOLD = 40
 SCORE_BATCH_SIZE = 10
-MAX_ROLES_PER_SEARCH = 2
+
+
+def fit_pass_threshold() -> int:
+    """Score at or above which a job goes to Applications. Set FIT_SCORE_PASS_THRESHOLD to move it."""
+    raw = os.getenv("FIT_SCORE_PASS_THRESHOLD", "").strip()
+    if not raw:
+        return DEFAULT_FIT_SCORE_PASS_THRESHOLD
+    try:
+        return max(0, min(100, int(raw)))
+    except ValueError:
+        log.warning(
+            "FIT_SCORE_PASS_THRESHOLD=%r is not a whole number; using %d",
+            raw, DEFAULT_FIT_SCORE_PASS_THRESHOLD,
+        )
+        return DEFAULT_FIT_SCORE_PASS_THRESHOLD
 
 
 def get_db() -> Iterator[Session]:
@@ -434,7 +450,10 @@ def search_jobs(
             f"{preferences.searchLimit.period}. Try again when the period resets.",
         )
 
-    wanted_requests = min(MAX_ROLES_PER_SEARCH, len(preferences.rolesWanted))
+    planned = plan_searches(
+        preferences.rolesWanted, profile.location, preferences.searchFilters
+    )
+    wanted_requests = len(planned)
     max_requests = min(wanted_requests, remaining)
     try:
         outcome = search_jsearch_jobs(
@@ -453,17 +472,21 @@ def search_jobs(
     jobs = outcome.jobs
     new_count = 0
     if jobs:
-        existing_records = {
-            record.external_id: record
-            for record in db.scalars(
-                select(JobRecord).where(
-                    JobRecord.user_id == user.id,
-                    JobRecord.external_id.in_([job.id for job in jobs]),
-                )
-            ).all()
-        }
+        existing_records: dict[str, JobRecord] = {}
+        for record in db.scalars(
+            select(JobRecord).where(JobRecord.user_id == user.id).order_by(JobRecord.id)
+        ).all():
+            for key in _job_keys(record):
+                existing_records.setdefault(key, record)
         for job in jobs:
-            record = existing_records.get(job.id)
+            record = existing_records.get(f"id:{job.id}") or next(
+                (
+                    existing_records[key]
+                    for key in same_job_keys(job)
+                    if key in existing_records
+                ),
+                None,
+            )
             if record is None:
                 db.add(
                     JobRecord(
@@ -482,8 +505,8 @@ def search_jobs(
     notices = [outcome.notice] if outcome.notice else []
     if max_requests < wanted_requests:
         notices.append(
-            "Eddie searched only your first role so this search stays within "
-            "your search limit."
+            f"Eddie ran {max_requests} of the {wanted_requests} searches your roles "
+            "need, to stay within your search limit."
         )
     return JobSearchResponse(
         jobs=[job.public() for job in jobs],
@@ -493,6 +516,11 @@ def search_jobs(
         searchesLimit=preferences.searchLimit.count,
         notice=" ".join(notices) or None,
     )
+
+
+def _job_keys(record: JobRecord) -> set[str]:
+    job = StoredJob.model_validate(record.data)
+    return {f"id:{record.external_id}"} | same_job_keys(job)
 
 
 def _quoted(job_id: str) -> str:
@@ -563,14 +591,26 @@ def _read_job_feed(user_id: str, db: Session, **extra) -> JobFeedResponse:
         )
     ).all()
     pack_by_job = {pack.job_id: pack for pack in pack_records}
-    scored_jobs = [
-        _to_scored_job(record, pack_by_job.get(record.external_id))
-        for record in records
-    ]
+    scored_jobs: list[ScoredJob] = []
+    seen_keys: set[str] = set()
+    unrelated_count = 0
+    # Repeats saved before duplicates were caught are shown once, and the copy
+    # with a pack wins. The sort is stable, so newest first still holds.
+    for record in sorted(records, key=lambda item: item.external_id not in pack_by_job):
+        keys = _job_keys(record)
+        if keys & seen_keys:
+            continue
+        seen_keys |= keys
+        pack_record = pack_by_job.get(record.external_id)
+        if pack_record is None and not record.passes and record.data.get("unrelated"):
+            unrelated_count += 1
+            continue
+        scored_jobs.append(_to_scored_job(record, pack_record))
     # A Second Look job the user chose to tailor moves into Applications.
     return JobFeedResponse(
         applications=[job for job in scored_jobs if job.passes or job.packReady],
         secondLook=[job for job in scored_jobs if not job.passes and not job.packReady],
+        unrelatedCount=unrelated_count,
         remainingToScore=_count_unscored(user_id, db),
         **extra,
     )
@@ -603,6 +643,7 @@ def score_jobs(
 
     scored_now = 0
     notice = None
+    threshold = fit_pass_threshold()
     for record in records:
         job = StoredJob.model_validate(record.data)
         try:
@@ -621,12 +662,43 @@ def score_jobs(
 
         record.fit_score = result.score
         record.fit_reason = result.reason
-        record.passes = result.score >= FIT_SCORE_PASS_THRESHOLD
+        record.passes = result.score >= threshold
+        record.data = {**record.data, "unrelated": not result.sameField}
         record.scored_at = int(time.time())
         db.commit()
         scored_now += 1
 
     return _read_job_feed(user.id, db, scoredNow=scored_now, notice=notice)
+
+
+@app.post("/api/jobs/rescore", response_model=JobFeedResponse)
+def rescore_jobs(
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> JobFeedResponse:
+    """Clear the scores of jobs that have no pack yet, then score the first batch.
+
+    Jobs with a pack keep their score. The rest are scored again in batches,
+    like new jobs, so the user can continue with "Score next batch".
+    """
+    packed_job_ids = select(ApplicationPackRecord.job_id).where(
+        ApplicationPackRecord.user_id == user.id
+    )
+    records = db.scalars(
+        select(JobRecord).where(
+            JobRecord.user_id == user.id,
+            JobRecord.scored_at.is_not(None),
+            JobRecord.external_id.not_in(packed_job_ids),
+        )
+    ).all()
+    for record in records:
+        record.fit_score = None
+        record.fit_reason = None
+        record.passes = None
+        record.scored_at = None
+    db.commit()
+    log.info("Re-score requested by user %s: %d jobs cleared", user.id, len(records))
+    return score_jobs(user, db)
 
 
 def _pack_response(
@@ -842,6 +914,7 @@ def generate_application_pack(
     include_letter = payload.includeCoverLetter or (
         existing is not None and existing.cover_letter_pdf is not None
     )
+    email_to = application_email(job.full_description())
     try:
         draft = create_application_pack(
             profile=profile,
@@ -850,6 +923,7 @@ def generate_application_pack(
             fit_score=job_record.fit_score,
             fit_reason=job_record.fit_reason,
             include_cover_letter=include_letter,
+            include_email=bool(email_to),
         )
     except ModelCallError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -857,6 +931,11 @@ def generate_application_pack(
     if not include_letter:
         draft = draft.model_copy(update={"coverLetter": ""})
     pack, build_notes = build_pack(draft, profile)
+    pack = pack.model_copy(
+        update={"emailTo": email_to}
+        if email_to and pack.emailBody
+        else {"emailTo": "", "emailSubject": "", "emailBody": ""}
+    )
     pack, check_notes = check_pack_grounding(pack, profile, job.full_description())
     review_notes = build_notes + check_notes
 

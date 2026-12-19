@@ -151,13 +151,14 @@ export interface ScoredJob extends JobSearchResult {
 export interface JobFeedResponse {
   applications: ScoredJob[];
   secondLook: ScoredJob[];
+  unrelatedCount: number;
   scoredNow: number;
   remainingToScore: number;
   notice: string | null;
 }
 
 export type ApplicationStatus = 'ready_for_review' | 'sent';
-export type FitLevel = 'Strong fit' | 'Good fit' | 'Your pick';
+export type FitLevel = 'Strong fit' | 'Good fit' | 'Worth a look' | 'Your pick';
 
 export interface TailoredCvSection {
   heading: string;
@@ -185,6 +186,9 @@ export interface ApplicationPack {
   whatToExpect: string[];
   tailoredCv: TailoredCv;
   coverLetter: string;
+  emailTo: string;
+  emailSubject: string;
+  emailBody: string;
 }
 
 export interface ApplicationPackResponse {
@@ -229,6 +233,10 @@ export interface JobApplication {
   emphasizedFromProfile: string[];
   tailoredCv: TailoredCv;
   coverLetter: string;
+  /** Set only when the job description gives an address to apply to. */
+  emailTo?: string;
+  emailSubject?: string;
+  emailBody?: string;
 }
 
 export interface SecondLookJob {

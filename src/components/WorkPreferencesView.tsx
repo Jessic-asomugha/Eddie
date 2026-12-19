@@ -96,8 +96,8 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                 Roles
               </h2>
               <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
-                Tell Eddie which job titles to chase and which ones belong in Second Look or
-                skipped entirely.
+                Eddie searches for every role you want, so job titles work best. Short ones are
+                filled in: “web” is searched as “web developer”, “AI” as “AI engineer”.
               </p>
             </div>
 
@@ -321,8 +321,9 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                 Preferred sites to apply through
               </h2>
               <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
-                Many jobs are listed on several sites. When one of these is among them, Eddie
-                links you there. They never hide jobs; use “Sites to leave out” for that.
+                Eddie searches one large pool of listings that includes these sites. Jobs on the
+                sites you pick come first and link you there. Other jobs still show; use “Sites to
+                leave out” to hide a site.
               </p>
             </div>
 
@@ -382,7 +383,8 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
                 </span>
               </div>
               <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
-                Keep live searches measured so your JSearch usage stays under control.
+                Each role uses one search for jobs in your country and one for remote jobs.
+                Choosing only remote or only on-site halves that.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -547,77 +549,45 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
               </div>
             </div>
 
-            {/* Review vs Auto-Send Switch */}
+            {/* How applications go out */}
             <div className="space-y-3 pb-6 border-b border-[#E2DED2] dark:border-[#253232]">
               <h3 className="font-display text-lg font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                Before Eddie sends
+                How applications go out
               </h3>
-              <p className="text-xs text-[#5E6D6D] dark:text-[#91A0A0]">
-                Choose whether Eddie holds every tailored application for your sign-off or sends
-                strong matches directly within your limit.
-              </p>
 
               <div className="space-y-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangePreferences({ ...preferences, reviewBeforeSend: true })
-                  }
-                  className={`w-full flex items-start gap-3 p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                    preferences.reviewBeforeSend
-                      ? 'bg-white dark:bg-[#1A2525] border-[#0F5C5B] dark:border-[#4AD2C5]'
-                      : 'bg-transparent border-[#DFDBD0] dark:border-[#2A3838] hover:bg-white/60 dark:hover:bg-[#182222]'
-                  }`}
-                >
-                  <ShieldCheck
-                    className={`w-4 h-4 mt-0.5 shrink-0 ${
-                      preferences.reviewBeforeSend
-                        ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
-                        : 'text-[#7D8A8A]'
-                    }`}
-                  />
+                <div className="w-full flex items-start gap-3 p-3.5 rounded-xl border bg-white dark:bg-[#1A2525] border-[#0F5C5B] dark:border-[#4AD2C5]">
+                  <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-[#0F5C5B] dark:text-[#4AD2C5]" />
                   <div className="space-y-0.5">
                     <p className="text-sm font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-                      Eddie prepares drafts for me to review first
+                      Eddie prepares, you apply
                     </p>
                     <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
-                      New jobs land in Applications as Ready for review. Nothing goes out without
-                      your approval.
+                      After a search, Eddie tailors a CV and cover letter for your best matches,
+                      plus an email when the job takes applications by email. You review them and
+                      send them yourself.
                     </p>
                   </div>
-                </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangePreferences({ ...preferences, reviewBeforeSend: false })
-                  }
-                  className={`w-full flex items-start gap-3 p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                    !preferences.reviewBeforeSend
-                      ? 'bg-white dark:bg-[#1A2525] border-[#0F5C5B] dark:border-[#4AD2C5]'
-                      : 'bg-transparent border-[#DFDBD0] dark:border-[#2A3838] hover:bg-white/60 dark:hover:bg-[#182222]'
-                  }`}
+                <div
+                  aria-disabled="true"
+                  className="w-full flex items-start gap-3 p-3.5 rounded-xl border border-[#DFDBD0] dark:border-[#2A3838] opacity-55 cursor-not-allowed select-none"
                 >
-                  <Send
-                    className={`w-4 h-4 mt-0.5 shrink-0 ${
-                      !preferences.reviewBeforeSend
-                        ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
-                        : 'text-[#7D8A8A]'
-                    }`}
-                  />
+                  <Send className="w-4 h-4 mt-0.5 shrink-0 text-[#7D8A8A]" />
                   <div className="space-y-0.5">
                     <p className="text-sm font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
                       Eddie sends applications himself
+                      <span className="ml-2 text-[10px] font-medium text-[#617070] dark:text-[#91A0A0]">
+                        Not available
+                      </span>
                     </p>
                     <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
-                      Eddie automatically sends fitting applications up to your{' '}
-                      <span className="font-mono tabular-nums">
-                        {preferences.applicationLimit.count}
-                      </span>{' '}
-                      per {periodLabel} limit.
+                      Most job sites treat automatic applications as bot activity and can ban your
+                      account.
                     </p>
                   </div>
-                </button>
+                </div>
               </div>
             </div>
 
@@ -653,11 +623,12 @@ export const WorkPreferencesView: React.FC<WorkPreferencesViewProps> = ({
         <section className="mt-10 pt-8 border-t border-[#E4E0D5] dark:border-[#243030]">
           <div className="mb-5">
             <h2 className="font-display text-xl font-semibold text-[#1C2424] dark:text-[#EDF2F2]">
-              Eddie’s live shortlist
+              Last search results
             </h2>
             <p className="text-xs text-[#617070] dark:text-[#91A0A0] mt-1">
-              {searchResults.length} current roles found in the last search. Scored roles
-              appear in Applications or Second Look.
+              Everything your last search returned ({searchResults.length}), before scoring. Good
+              matches move to Applications, near misses to Second Look, and jobs outside your
+              field are left out.
             </p>
           </div>
 

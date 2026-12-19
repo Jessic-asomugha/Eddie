@@ -6,6 +6,8 @@ profile's own entries, so employers, titles, institutions and dates always
 come from the profile. Only the summary and cover letter are written fresh.
 """
 
+import re
+
 from .schemas import (
     ApplicationPack,
     MasterProfile,
@@ -14,6 +16,31 @@ from .schemas import (
     PackDraft,
     PackTailoredCv,
 )
+
+
+EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+APPLY_WORDS = re.compile(
+    r"\b(?:apply|applying|applications?|cv|cvs|resumes?|résumés?|cover letters?|send|submit|e-?mail)\b",
+    re.IGNORECASE,
+)
+NOT_FOR_APPLYING = re.compile(
+    r"^(?:no-?reply|privacy|legal|support|abuse|accessibility|accommodations?|gdpr|dpo)\b",
+    re.IGNORECASE,
+)
+
+
+def application_email(job_text: str) -> str:
+    """The address a job says to apply to, or "" when it gives none.
+
+    Read straight from the description, never from a model, so Eddie cannot
+    make one up."""
+    for match in EMAIL_PATTERN.finditer(job_text):
+        nearby = job_text[max(0, match.start() - 160):match.start()] + " " + (
+            job_text[match.end():match.end() + 80]
+        )
+        if APPLY_WORDS.search(nearby) and not NOT_FOR_APPLYING.match(match.group()):
+            return match.group()
+    return ""
 
 
 def _skills(draft: PackDraft, profile: MasterProfile, notes: list[str]) -> list[str]:
@@ -133,5 +160,7 @@ def build_pack(draft: PackDraft, profile: MasterProfile) -> tuple[ApplicationPac
             sections=sections,
         ),
         coverLetter=draft.coverLetter.strip(),
+        emailSubject=" ".join(draft.emailSubject.split()),
+        emailBody=draft.emailBody.strip(),
     )
     return pack, notes

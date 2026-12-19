@@ -49,6 +49,52 @@ COUNTRY_CODES = {
 }
 
 
+COUNTRY_NAMES = {
+    "ng": "Nigeria", "gh": "Ghana", "ke": "Kenya", "za": "South Africa",
+    "gb": "United Kingdom", "ie": "Ireland", "us": "United States", "ca": "Canada",
+    "de": "Germany", "nl": "Netherlands", "fr": "France",
+    "ae": "United Arab Emirates", "in": "India", "au": "Australia",
+}
+
+# One-word roles are too vague to search: "web in Abuja" returns construction
+# jobs. These become the job title people usually mean. Other roles are
+# searched as written.
+ROLE_TITLES = {
+    "web": "web developer",
+    "web dev": "web developer",
+    "web development": "web developer",
+    "ai": "AI engineer",
+    "artificial intelligence": "AI engineer",
+    "ml": "machine learning engineer",
+    "machine learning": "machine learning engineer",
+    "dev": "software developer",
+    "developer": "software developer",
+    "software": "software developer",
+    "coding": "software developer",
+    "programming": "software developer",
+    "engineer": "software engineer",
+    "frontend": "frontend developer",
+    "front end": "frontend developer",
+    "backend": "backend developer",
+    "back end": "backend developer",
+    "fullstack": "full stack developer",
+    "full stack": "full stack developer",
+    "mobile": "mobile app developer",
+    "python": "Python developer",
+    "javascript": "JavaScript developer",
+    "react": "React developer",
+    "data": "data analyst",
+    "cloud": "cloud engineer",
+    "devops": "DevOps engineer",
+    "security": "cybersecurity analyst",
+    "cybersecurity": "cybersecurity analyst",
+    "qa": "QA engineer",
+    "ui": "UI/UX designer",
+    "ux": "UI/UX designer",
+    "ui/ux": "UI/UX designer",
+}
+
+
 class JobSearchError(Exception):
     def __init__(
         self,
@@ -66,6 +112,72 @@ class SearchOutcome:
     jobs: list[StoredJob]
     requests_made: int
     notice: str | None = None
+
+
+@dataclass(frozen=True)
+class PlannedSearch:
+    title: str
+    query: str
+    remote: bool
+
+
+def search_title(role: str) -> str:
+    cleaned = " ".join(role.split())
+    return ROLE_TITLES.get(cleaned.lower().replace("-", " "), cleaned)
+
+
+def _search_place(profile_location: str, filters: SearchFilters) -> str:
+    """On-site searches stay in the user's city. Others cover the country,
+    because a single city returns very few listings."""
+    city = _location_from_profile(profile_location)
+    if city.lower() == "remote":
+        city = ""
+    own_country = _known_country_code(city)
+    country_changed = bool(filters.country) and filters.country != own_country
+    if city and not country_changed and (filters.workMode == "onsite" or filters.radiusKm):
+        return city
+    return COUNTRY_NAMES.get(filters.country or own_country or "", "" if country_changed else city)
+
+
+def plan_searches(
+    roles: list[str],
+    profile_location: str,
+    filters: SearchFilters,
+) -> list[PlannedSearch]:
+    """Every request a full search needs, one per role and kind of work.
+
+    Local searches for all roles come before remote ones, so a nearly spent
+    search limit still covers as many roles as possible."""
+    titles: dict[str, str] = {}
+    for role in roles:
+        title = search_title(role)
+        if title:
+            titles.setdefault(title.lower(), title)
+    place = _search_place(profile_location, filters)
+    planned: list[PlannedSearch] = []
+    if filters.workMode != "remote":
+        planned += [
+            PlannedSearch(title, f"{title} in {place}" if place else title, False)
+            for title in titles.values()
+        ]
+    if filters.workMode != "onsite":
+        planned += [PlannedSearch(title, title, True) for title in titles.values()]
+    return planned
+
+
+def same_job_keys(job: StoredJob) -> set[str]:
+    """Keys shared by two records of one job. JSearch gives the same listing a
+    new id on each search, so ids alone cannot spot a repeat. The link counts
+    only with the title, because some employers use one link for every job."""
+    title = _normalize_words(job.roleTitle)
+    return {
+        f"link:{title}|{job.applyUrl.strip().rstrip('/')}",
+        f"job:{title}|{_normalize_words(job.company)}",
+    }
+
+
+def _normalize_words(value: str) -> str:
+    return " ".join(re.findall(r"\w+", value.lower()))
 
 
 def _normalize(value: str) -> str:
@@ -139,11 +251,18 @@ def _location_from_profile(location: str) -> str:
     return location.split("·", 1)[0].strip() or "Remote"
 
 
-def _country_code(location: str) -> str:
+def _known_country_code(location: str) -> str | None:
     lowered = location.lower()
     for name, code in COUNTRY_CODES.items():
         if re.search(rf"\b{re.escape(name)}\b", lowered):
             return code
+    return None
+
+
+def _country_code(location: str) -> str:
+    known = _known_country_code(location)
+    if known:
+        return known
     return os.getenv("JSEARCH_COUNTRY", "us").strip().lower() or "us"
 
 
@@ -243,7 +362,12 @@ def _base_url() -> str:
     return (os.getenv("JSEARCH_BASE_URL", "").strip() or DEFAULT_JSEARCH_BASE_URL).rstrip("/")
 
 
-def build_search_params(query: str, country: str, filters: SearchFilters) -> dict[str, str]:
+def build_search_params(
+    query: str,
+    country: str,
+    filters: SearchFilters,
+    remote: bool = False,
+) -> dict[str, str]:
     """Request parameters for search-v2. The query only carries role and place;
     everything else is one of JSearch's own filters."""
     params = {
@@ -253,13 +377,13 @@ def build_search_params(query: str, country: str, filters: SearchFilters) -> dic
         "date_posted": filters.datePosted,
         "fields": RESULT_FIELDS,
     }
-    if filters.workMode == "remote":
+    if remote or filters.workMode == "remote":
         params["work_from_home"] = "true"
     if filters.employmentTypes:
         params["employment_types"] = ",".join(filters.employmentTypes)
     if filters.experience:
         params["job_requirements"] = ",".join(filters.experience)
-    if filters.radiusKm:
+    if filters.radiusKm and not remote:
         params["radius"] = str(filters.radiusKm)
     if filters.excludedPublishers:
         params["exclude_job_publishers"] = ",".join(filters.excludedPublishers)
@@ -341,14 +465,14 @@ def search_jsearch_jobs(
     profile_location: str,
     preferred_sources: list[str],
     filters: SearchFilters | None = None,
-    max_results: int = 10,
-    max_requests: int = 2,
+    max_results: int = 40,
+    max_requests: int | None = None,
 ) -> SearchOutcome:
-    """Search JSearch with one request per role, up to max_requests.
+    """Search JSearch for every planned role, up to max_requests.
 
     Filters go to JSearch as request parameters. Preferred sources no longer
     remove results; when a job is listed on one of them, its apply link is
-    used. Every outbound request is counted in the outcome (or on the raised
+    used and it is listed first. Every outbound request is counted in the outcome (or on the raised
     error), so the caller can charge the user's search limit accurately.
     """
     filters = filters or SearchFilters()
@@ -360,26 +484,29 @@ def search_jsearch_jobs(
             status_code=503,
         )
 
-    location = _location_from_profile(profile_location)
     country = search_country(profile_location, filters)
-    roles_to_search = roles[: max(0, max_requests)]
+    planned = plan_searches(roles, profile_location, filters)
+    if max_requests is not None:
+        planned = planned[: max(0, max_requests)]
 
     requests_made = 0
     searched_roles: list[str] = []
     failed_role: str | None = None
     failure: JobSearchError | None = None
     jobs: list[StoredJob] = []
-    seen_ids: set[str] = set()
+    seen_keys: set[str] = set()
+    repeats = 0
     dropped_onsite = 0
 
     with httpx.Client(timeout=20.0) as client:
-        for role in roles_to_search:
+        for search in planned:
             requests_made += 1
-            params = build_search_params(f"{role} in {location}", country, filters)
+            label = f"{search.title} (remote)" if search.remote else search.title
+            params = build_search_params(search.query, country, filters, search.remote)
             try:
                 items = _fetch_role(client, api_key, params)
             except JobSearchError as exc:
-                failure, failed_role = exc, role
+                failure, failed_role = exc, label
                 break
             except httpx.RequestError as exc:
                 log.warning("JSearch could not connect: %s: %s", type(exc).__name__, short(exc))
@@ -387,19 +514,23 @@ def search_jsearch_jobs(
                     "JSearch could not be reached. Check your connection and try again.",
                     status_code=502,
                 )
-                failed_role = role
+                failed_role = label
                 break
-            searched_roles.append(role)
+            searched_roles.append(label)
             for item in items:
                 if filters.workMode == "onsite" and item.get("job_is_remote"):
                     dropped_onsite += 1
                     continue
                 job = _to_stored_job(item)
-                if job is None or job.id in seen_ids:
+                if job is None:
                     continue
                 if _is_excluded(job.source, job.applyUrl, filters.excludedPublishers):
                     continue
-                seen_ids.add(job.id)
+                keys = {f"id:{job.id}"} | same_job_keys(job)
+                if keys & seen_keys:
+                    repeats += 1
+                    continue
+                seen_keys |= keys
                 listing = preferred_listing(item, preferred_sources)
                 if listing is not None:
                     job.source, job.applyUrl = listing
@@ -424,9 +555,10 @@ def search_jsearch_jobs(
     elif dropped_onsite:
         notices.append(f"Left out {dropped_onsite} remote listings because you chose on-site only.")
 
+    jobs.sort(key=lambda job: not job.sourceMatched)
     log.info(
-        "JSearch outcome: %d requests, %d jobs kept, %d on a preferred site",
-        requests_made, len(jobs), sum(job.sourceMatched for job in jobs),
+        "JSearch outcome: %d requests, %d jobs kept, %d repeats skipped, %d on a preferred site",
+        requests_made, len(jobs), repeats, sum(job.sourceMatched for job in jobs),
     )
     return SearchOutcome(
         jobs=jobs[:max_results],

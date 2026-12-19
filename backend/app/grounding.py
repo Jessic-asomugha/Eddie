@@ -155,6 +155,18 @@ def check_pack_grounding(
                 "which is not in your Master Profile or the job description."
             )
 
+    if pack.emailBody or pack.emailSubject:
+        email_bits = _ungrounded_bits(
+            f"{pack.emailSubject}\n{pack.emailBody}",
+            profile_numbers | _numbers(job_text),
+            profile_urls | _urls(job_text),
+        )
+        if email_bits:
+            notes.append(
+                f"Check the email: it mentions {', '.join(email_bits)}, "
+                "which is not in your Master Profile or the job description."
+            )
+
     checked = pack.model_copy(
         update={
             "tailoredCv": pack.tailoredCv.model_copy(

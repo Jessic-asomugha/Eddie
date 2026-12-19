@@ -242,10 +242,13 @@ class JobSearchResult(StrictModel):
 
 class StoredJob(JobSearchResult):
     description: str = ""
+    # Set when scoring finds the job is in another line of work. Such jobs are
+    # kept, so they are not scored again, but never shown.
+    unrelated: bool = False
 
     def public(self) -> JobSearchResult:
         return JobSearchResult.model_validate(
-            self.model_dump(mode="json", exclude={"description"})
+            self.model_dump(mode="json", exclude={"description", "unrelated"})
         )
 
     def full_description(self) -> str:
@@ -264,6 +267,7 @@ class JobSearchResponse(StrictModel):
 class FitScore(StrictModel):
     score: int = Field(ge=0, le=100)
     reason: str = Field(min_length=1, max_length=240)
+    sameField: bool = True
 
     @field_validator("reason")
     @classmethod
@@ -302,6 +306,9 @@ class ApplicationPack(StrictModel):
     whatToExpect: list[str]
     tailoredCv: PackTailoredCv
     coverLetter: str = ""
+    emailTo: str = ""
+    emailSubject: str = ""
+    emailBody: str = ""
 
 
 class PackExperiencePick(StrictModel):
@@ -325,6 +332,8 @@ class PackDraft(StrictModel):
     projectIds: list[str]
     educationIds: list[str]
     coverLetter: str = ""
+    emailSubject: str = ""
+    emailBody: str = ""
 
 
 class CoverLetterDraft(StrictModel):
@@ -361,6 +370,7 @@ class ScoredJob(JobSearchResult):
 class JobFeedResponse(StrictModel):
     applications: list[ScoredJob]
     secondLook: list[ScoredJob]
+    unrelatedCount: int = Field(default=0, ge=0)
     scoredNow: int = Field(default=0, ge=0)
     remainingToScore: int = Field(default=0, ge=0)
     notice: str | None = None

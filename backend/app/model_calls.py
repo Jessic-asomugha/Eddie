@@ -210,14 +210,35 @@ def score_job_fit(
         )
 
     prompt = f"""
-Score how well this job fits the user's real Master Profile and work preferences.
+Score how well this job matches the user's Master Profile and Work Preferences.
+Search results can include jobs from other lines of work, so say whether this
+job belongs to the user's field as well as how well it matches.
+
+What to weigh:
+- The profile: skills, work experience, projects, education, and where they are headed.
+- Work Preferences: roles wanted and roles avoided, what they are into and not
+  into, and the search filters they chose (work mode, job types, experience).
+  The experience filter already covers seniority; do not add a level check of
+  your own. Never lower the score, or mention it in the reason, because of
+  seniority, job level or years of experience.
+
+Scale:
+- 75 to 100: strong match.
+- 55 to 74: good match with minor gaps.
+- 40 to 54: reasonable match, worth a look.
+- Below 40: weak match, such as a different field or a role they avoid.
+A small gap or two must not push a relevant job below 40.
 
 Rules:
-- Use only facts in the profile and job description.
-- Return JSON with "score" from 0 to 100 and "reason" as one concise sentence.
-- "reason" must explain the strongest match or the main gap in one line.
-- Never invent experience, skills, titles, dates, links, or metrics.
-- Be conservative when evidence is weak.
+- Use only facts in the profile, the preferences and the job description.
+  Never invent experience, skills, titles, dates, links, or metrics.
+- Return JSON with "score" from 0 to 100, "reason" as one concise sentence, and
+  "sameField" as true or false.
+- "sameField" is true when the job's main work is in the same line of work as
+  any role they want or the skills in their profile, even if the score is low or
+  the job is senior. It is false for a different occupation, such as construction,
+  surveys, sales or general work-from-home tasks for a software person.
+- "reason" names the strongest match, and the main gap if there is one, in one line.
 
 MASTER PROFILE:
 {_profile_for_prompt(profile)}
@@ -234,7 +255,7 @@ JOB:
         "messages": [
             {
                 "role": "system",
-                "content": "Return only valid JSON with score and reason.",
+                "content": "Return only valid JSON with score, reason and sameField.",
             },
             {"role": "user", "content": prompt},
         ],
@@ -338,7 +359,18 @@ def create_application_pack(
     fit_score: int,
     fit_reason: str,
     include_cover_letter: bool,
+    include_email: bool = False,
 ) -> PackDraft:
+    email_rule = (
+        "emailSubject and emailBody: a short email to send with the CV attached. "
+        "The subject names the role. If the job gives a required subject line, use "
+        "it. The body is two short paragraphs: the role and the strongest real "
+        "match, then what is attached. Mention only a CV"
+        + (" and cover letter" if include_cover_letter else "")
+        + ". Sign off with the user's full name."
+        if include_email
+        else 'emailSubject and emailBody: empty strings "".'
+    )
     cover_letter_rule = (
         "coverLetter: a cover letter of three or four short paragraphs, written "
         "fresh for this job in the same way as the summary. Open with why this "
@@ -370,6 +402,7 @@ WRITE FRESH:
   what they are learning, where they are headed, their stories), aimed at
   what the job asks for. Do not copy or lightly reword the bio.
 - {cover_letter_rule}
+- {email_rule}
 {VOICE_RULE}
 ALSO:
 - overview: two or three sentences on what the job is and what it needs.

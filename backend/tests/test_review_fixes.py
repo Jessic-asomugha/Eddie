@@ -91,7 +91,7 @@ def make_job(job_id, description="Build React interfaces.", **changes):
     return StoredJob(
         id=job_id,
         roleTitle="React Developer",
-        company="Example Co",
+        company=f"Example Co {job_id}",
         location="Remote",
         source="Indeed",
         compensation="Salary not listed",
@@ -408,7 +408,7 @@ def test_rate_limit_partway_keeps_scored_jobs(client, monkeypatch):
 def test_second_look_job_can_be_tailored_and_moves_to_applications(client, monkeypatch):
     headers = register(client, "secondlook@example.com")
     update_preferences(client, headers)
-    seed_jobs(client, headers, monkeypatch, [make_job("low-1")], {"low-1": 40})
+    seed_jobs(client, headers, monkeypatch, [make_job("low-1")], {"low-1": 20})
     assert client.get("/api/jobs/feed", headers=headers).json()["secondLook"][0]["id"] == "low-1"
 
     monkeypatch.setattr(main_module, "create_application_pack", lambda **_kw: simple_draft())
@@ -467,13 +467,13 @@ def fake_jsearch_client(monkeypatch, responses, queries):
     monkeypatch.setattr(job_search_module.httpx, "Client", FakeClient)
 
 
-def jsearch_item(job_id, publisher="Indeed", link="https://example.com/apply"):
+def jsearch_item(job_id, publisher="Indeed", link=None):
     return {
         "job_id": job_id,
         "job_title": "React Developer",
-        "employer_name": "Example",
+        "employer_name": f"Example {job_id}",
         "job_publisher": publisher,
-        "job_apply_link": link,
+        "job_apply_link": link or f"https://example.com/{job_id}",
         "job_description": "Build things.",
     }
 
@@ -514,7 +514,7 @@ def test_search_usage_matches_outbound_requests(client, monkeypatch):
         client,
         headers,
         rolesWanted=["React Developer", "Frontend Engineer"],
-        searchLimit={"count": 3, "period": "hour"},
+        searchLimit={"count": 5, "period": "hour"},
     )
     seen = {}
 
@@ -524,11 +524,12 @@ def test_search_usage_matches_outbound_requests(client, monkeypatch):
 
     monkeypatch.setattr(main_module, "search_jsearch_jobs", fake_search)
     first = client.post("/api/jobs/search", headers=headers).json()
-    assert first["searchesUsed"] == 2
+    assert first["searchesUsed"] == 4
+    assert first["notice"] is None
     second = client.post("/api/jobs/search", headers=headers).json()
-    assert second["searchesUsed"] == 3
-    assert "first role" in second["notice"]
-    assert seen["max_requests"] == [2, 1]
+    assert second["searchesUsed"] == 5
+    assert "1 of the 4 searches" in second["notice"]
+    assert seen["max_requests"] == [4, 1]
     assert client.post("/api/jobs/search", headers=headers).status_code == 429
 
 
@@ -566,6 +567,7 @@ def test_unmatched_results_are_kept_and_flagged(monkeypatch):
         roles=["React Developer"],
         profile_location="Remote",
         preferred_sources=["Jobberman"],
+        max_requests=1,
     )
     assert [job.id for job in outcome.jobs] == ["g1", "g2"]
     assert all(job.sourceMatched is False for job in outcome.jobs)
@@ -576,7 +578,8 @@ def test_preferred_sources_never_remove_results(monkeypatch):
     items = [jsearch_item("i1")] + [jsearch_item(f"o{n}", "Glassdoor") for n in range(3)]
     fake_jsearch_client(monkeypatch, [FakeJSearchResponse(data=items)], [])
     outcome = job_search_module.search_jsearch_jobs(
-        roles=["React Developer"], profile_location="Remote", preferred_sources=["Indeed"]
+        roles=["React Developer"], profile_location="Remote", preferred_sources=["Indeed"],
+        max_requests=1,
     )
     assert [job.id for job in outcome.jobs] == ["i1", "o0", "o1", "o2"]
     assert outcome.notice is None

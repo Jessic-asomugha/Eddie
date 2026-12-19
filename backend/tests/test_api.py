@@ -387,6 +387,7 @@ def test_jsearch_marks_preferred_sources_without_removing_others(monkeypatch):
         roles=["React Developer"],
         profile_location="Lagos, Nigeria",
         preferred_sources=["Indeed"],
+        max_requests=1,
     )
     jobs = outcome.jobs
 
@@ -449,7 +450,7 @@ def test_fit_scoring_splits_feed_and_never_rescores(monkeypatch):
         def fake_score(_profile, _preferences, job):
             calls.append(job.id)
             return FitScore(
-                score=82 if job.id == "pass-job" else 48,
+                score=82 if job.id == "pass-job" else 25,
                 reason="Strong React overlap."
                 if job.id == "pass-job"
                 else "Mainly legacy maintenance.",

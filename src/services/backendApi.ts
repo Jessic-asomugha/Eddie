@@ -139,6 +139,10 @@ export function scoreJobs(token: string): Promise<JobFeedResponse> {
   return request('/api/jobs/score', { method: 'POST' }, token);
 }
 
+export function rescoreJobs(token: string): Promise<JobFeedResponse> {
+  return request('/api/jobs/rescore', { method: 'POST' }, token);
+}
+
 export function loadJobFeed(token: string): Promise<JobFeedResponse> {
   return request('/api/jobs/feed', {}, token);
 }

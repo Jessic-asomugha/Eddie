@@ -12,6 +12,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { JobApplication, PackRequestOptions } from '../types/eddie';
+import { ApplicationEmail } from './ApplicationEmail';
 
 interface ApplicationsViewProps {
   applications: JobApplication[];
@@ -25,10 +26,18 @@ interface ApplicationsViewProps {
   isSavingPack: boolean;
   packError: string;
   packNotice: string;
+  onRescore: () => void;
+  isRescoring: boolean;
+}
+
+function fitColor(level: JobApplication['fitLevel']): string {
+  return level === 'Strong fit' || level === 'Good fit'
+    ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
+    : 'text-[#C46D28] dark:text-[#E3944E]';
 }
 
 type FilterTab = 'all' | 'ready_for_review';
-type DocTab = 'overview' | 'cv' | 'cover-letter';
+type DocTab = 'overview' | 'cv' | 'cover-letter' | 'email';
 
 export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   applications,
@@ -42,16 +51,20 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
   isSavingPack,
   packError,
   packNotice,
+  onRescore,
+  isRescoring,
 }) => {
   const isGeneratingPack = generatingJobId !== null;
   const [filter, setFilter] = useState<FilterTab>('all');
   const [docTab, setDocTab] = useState<DocTab>('overview');
   const [isEditing, setIsEditing] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [includeCoverLetter, setIncludeCoverLetter] = useState(false);
+  const [includeCoverLetter, setIncludeCoverLetter] = useState(true);
 
+  const isReady = (app: JobApplication) =>
+    app.status === 'ready_for_review' && app.packReady === true;
   const filteredApps = applications.filter((app) =>
-    filter === 'all' ? true : app.status === filter
+    filter === 'all' ? true : isReady(app)
   );
 
   const selectedApp =
@@ -63,7 +76,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
     setDocTab('overview');
   }, [selectedApp?.id]);
 
-  const readyCount = applications.filter((a) => a.status === 'ready_for_review').length;
+  const readyCount = applications.filter(isReady).length;
 
   const handleDoneEditing = async () => {
     if (!selectedApp) return;
@@ -118,6 +131,16 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 );
               })}
             </div>
+            <button
+              type="button"
+              onClick={onRescore}
+              disabled={isRescoring}
+              title="Score jobs without a pack again with the current scoring"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#0F5C5B] dark:text-[#4AD2C5] hover:bg-[#EFECE3] dark:hover:bg-[#1A2424] disabled:opacity-50 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRescoring ? 'animate-spin' : ''}`} />
+              <span>Re-score</span>
+            </button>
           </div>
 
           {/* Job List */}
@@ -159,15 +182,26 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                         </p>
                       </div>
                       <span
-                        className={`text-xs font-medium whitespace-nowrap shrink-0 ${
-                          app.fitLevel === 'Strong fit'
-                            ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
-                            : 'text-[#C46D28] dark:text-[#E3944E]'
-                        }`}
+                        className={`text-xs font-medium whitespace-nowrap shrink-0 ${fitColor(
+                          app.fitLevel
+                        )}`}
                       >
                         {app.fitLevel}
                       </span>
                     </div>
+
+                    <p className="mt-2 text-xs leading-relaxed text-[#4B5858] dark:text-[#A8B6B6]">
+                      {typeof app.fitScore === 'number' && (
+                        <span
+                          className={`mr-1.5 font-mono tabular-nums font-semibold ${fitColor(
+                            app.fitLevel
+                          )}`}
+                        >
+                          {app.fitScore}
+                        </span>
+                      )}
+                      <span>{app.fitReason}</span>
+                    </p>
 
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#617070] dark:text-[#8E9E9E]">
                       <span>
@@ -188,7 +222,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                         ) : (
                           <>
                             <Clock className="w-3.5 h-3.5" />
-                            <span>Ready for review</span>
+                            <span>{app.packReady ? 'Ready for review' : 'Not tailored yet'}</span>
                           </>
                         )}
                       </span>
@@ -224,14 +258,11 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#617070] dark:text-[#91A0A0]">
-                      <span
-                        className={`font-semibold ${
-                          selectedApp.fitLevel === 'Strong fit'
-                            ? 'text-[#0F5C5B] dark:text-[#4AD2C5]'
-                            : 'text-[#C46D28] dark:text-[#E3944E]'
-                        }`}
-                      >
+                      <span className={`font-semibold ${fitColor(selectedApp.fitLevel)}`}>
                         {selectedApp.fitLevel}
+                        {typeof selectedApp.fitScore === 'number' && (
+                          <span className="font-mono tabular-nums"> · {selectedApp.fitScore}</span>
+                        )}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{selectedApp.source}</span>
@@ -410,8 +441,8 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                       Generate an application pack
                     </p>
                     <p className="text-xs text-[#617070] dark:text-[#91A0A0]">
-                      Eddie will use your Master Profile, this job description, and the Groq fit
-                      notes. Nothing is generated until you tap.
+                      Eddie prepares your best new matches after each search. Tap to have him
+                      tailor this one too.
                     </p>
                   </div>
                   <label className="flex items-center justify-center gap-2 text-xs text-[#4B5858] dark:text-[#A3B1B1]">
@@ -423,7 +454,7 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                       }
                       className="accent-[#0F5C5B]"
                     />
-                    Include a tailored cover letter PDF
+                    Include a cover letter
                   </label>
                   <button
                     type="button"
@@ -496,6 +527,21 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                       }`}
                     >
                       Cover Letter
+                    </button>
+                  )}
+                  {selectedApp.emailTo && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={docTab === 'email'}
+                      onClick={() => setDocTab('email')}
+                      className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        docTab === 'email'
+                          ? 'bg-white dark:bg-[#273636] text-[#1C2424] dark:text-[#EDF2F2] shadow-sm'
+                          : 'text-[#5A6767] dark:text-[#93A3A3] hover:text-[#1C2424] dark:hover:text-[#EDF2F2]'
+                      }`}
+                    >
+                      Email
                     </button>
                   )}
                 </div>
@@ -754,6 +800,12 @@ export const ApplicationsView: React.FC<ApplicationsViewProps> = ({
                     </div>
                   ))}
                 </div>
+              ) : docTab === 'email' ? (
+                <ApplicationEmail
+                  app={selectedApp}
+                  isEditing={isEditing}
+                  onChange={onUpdateApplication}
+                />
               ) : (
                 <div className="pt-1">
                   {isEditing ? (

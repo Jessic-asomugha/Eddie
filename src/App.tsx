@@ -10,12 +10,14 @@ import {
   generateApplicationPack,
   loadWorkspace,
   loadJobFeed,
+  rescoreJobs,
   saveApplicationPack,
   saveWorkspace,
   searchJobs,
   scoreJobs,
   Workspace,
 } from './services/backendApi';
+import { fitLevelFor } from './services/fitLevel';
 import {
   JobApplication,
   ApplicationPack,
@@ -37,6 +39,9 @@ import { WorkPreferencesView } from './components/WorkPreferencesView';
 import { ApplicationsView } from './components/ApplicationsView';
 import { SecondLookView } from './components/SecondLookView';
 import { AuthView } from './components/AuthView';
+
+/** Each pack is a Gemini call, so Eddie prepares only the best few by himself. */
+const AUTO_PACKS_PER_RUN = 3;
 
 interface SearchBannerState {
   message: string;
@@ -60,6 +65,9 @@ function describeScoring(feed: JobFeedResponse): string {
       ? `Scored ${plural(feed.scoredNow, 'job')}. Applications holds ${feed.applications.length}; Second Look holds ${feed.secondLook.length}.`
       : 'No new jobs needed scoring.',
   ];
+  if (feed.unrelatedCount > 0) {
+    parts.push(`Left out ${plural(feed.unrelatedCount, 'job')} outside your field.`);
+  }
   if (feed.notice) parts.push(feed.notice);
   if (feed.remainingToScore > 0) {
     parts.push(`${plural(feed.remainingToScore, 'job')} still waiting to be scored.`);
@@ -78,11 +86,7 @@ function toJobApplication(job: ScoredJob): JobApplication {
     compensation: job.compensation,
     foundAt: job.foundAt,
     status: 'ready_for_review',
-    fitLevel: !job.passes
-      ? 'Your pick'
-      : job.fitScore >= 85
-        ? 'Strong fit'
-        : 'Good fit',
+    fitLevel: fitLevelFor(job),
     fitReason: job.fitReason,
     fitScore: job.fitScore,
     jobSummary: job.jobSummary,
@@ -103,6 +107,9 @@ function toJobApplication(job: ScoredJob): JobApplication {
       sections: [],
     },
     coverLetter: pack?.coverLetter ?? '',
+    emailTo: pack?.emailTo ?? '',
+    emailSubject: pack?.emailSubject ?? '',
+    emailBody: pack?.emailBody ?? '',
   };
 }
 
@@ -123,6 +130,9 @@ function applyPackResponse(
     emphasizedFromProfile: response.pack.fitSummary.matches.slice(0, 4),
     tailoredCv: response.pack.tailoredCv,
     coverLetter: response.pack.coverLetter,
+    emailTo: response.pack.emailTo,
+    emailSubject: response.pack.emailSubject,
+    emailBody: response.pack.emailBody,
   };
 }
 
@@ -133,6 +143,9 @@ function toApplicationPack(app: JobApplication): ApplicationPack {
     whatToExpect: app.whatToExpect ?? [],
     tailoredCv: app.tailoredCv,
     coverLetter: app.coverLetter,
+    emailTo: app.emailTo ?? '',
+    emailSubject: app.emailSubject ?? '',
+    emailBody: app.emailBody ?? '',
   };
 }
 
@@ -365,7 +378,7 @@ export default function App() {
   };
 
   const readyCount = applications.filter(
-    (a) => a.status === 'ready_for_review'
+    (a) => a.status === 'ready_for_review' && a.packReady
   ).length;
 
   const showFeed = (feed: JobFeedResponse, selectId?: string) => {
@@ -378,20 +391,70 @@ export default function App() {
     );
   };
 
-  const runScoring = async (token: string, searchSummary?: string) => {
+  const prepareBestMatches = async (
+    token: string,
+    feed: JobFeedResponse
+  ): Promise<string> => {
+    const best = feed.applications
+      .filter((job) => job.passes && !job.packReady)
+      .sort((a, b) => b.fitScore - a.fitScore)
+      .slice(0, AUTO_PACKS_PER_RUN);
+    if (best.length === 0 || packRequestInFlight.current) return '';
+
+    packRequestInFlight.current = true;
+    setPackError('');
+    setPackNotice('');
+    let prepared = 0;
+    let stopped = '';
     try {
-      const feed = await scoreJobs(token);
+      for (const job of best) {
+        setGeneratingJobId(job.id);
+        const response = await generateApplicationPack(token, job.id, {
+          includeCoverLetter: true,
+        });
+        prepared += 1;
+        setApplications((previous) =>
+          previous.map((app) =>
+            app.id === job.id ? applyPackResponse(app, response) : app
+          )
+        );
+      }
+    } catch (error) {
+      stopped = `Eddie stopped preparing applications: ${
+        error instanceof Error ? error.message : 'please try again.'
+      }`;
+    } finally {
+      packRequestInFlight.current = false;
+      setGeneratingJobId(null);
+    }
+    const done =
+      prepared > 0 ? `${plural(prepared, 'application')} ready for your review.` : '';
+    return [done, stopped].filter(Boolean).join(' ');
+  };
+
+  const runScoring = async (
+    token: string,
+    searchSummary?: string,
+    scorer: (token: string) => Promise<JobFeedResponse> = scoreJobs
+  ) => {
+    try {
+      const feed = await scorer(token);
       showFeed(feed);
-      setSearchBanner({
-        message: [searchSummary, describeScoring(feed)].filter(Boolean).join(' '),
-        showScoreMore: feed.remainingToScore > 0,
-        showOpenApps: feed.applications.length > 0,
-      });
       if (searchSummary) {
         setActiveScreen(
           feed.applications.length > 0 ? 'applications' : 'second-look'
         );
       }
+      // Re-scoring only asks for scores, so it never spends Gemini calls.
+      const prepared =
+        scorer === rescoreJobs ? '' : await prepareBestMatches(token, feed);
+      setSearchBanner({
+        message: [searchSummary, describeScoring(feed), prepared]
+          .filter(Boolean)
+          .join(' '),
+        showScoreMore: feed.remainingToScore > 0,
+        showOpenApps: feed.applications.length > 0,
+      });
     } catch (error) {
       const message =
         error instanceof Error
@@ -429,6 +492,24 @@ export default function App() {
       }
       setSearchResults(searchResult.jobs);
       await runScoring(authToken, describeSearch(searchResult));
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleRescore = async () => {
+    if (isSearching || !authToken) return;
+    if (
+      !window.confirm(
+        'Score all jobs without an application pack again with the current scoring? Jobs with a pack keep their score. This uses one Groq call per job, in batches of 10.'
+      )
+    ) {
+      return;
+    }
+    setIsSearching(true);
+    setSearchBanner(null);
+    try {
+      await runScoring(authToken, 'Re-scoring your jobs.', rescoreJobs);
     } finally {
       setIsSearching(false);
     }
@@ -670,8 +751,9 @@ export default function App() {
                 <div className="flex items-center gap-2.5 text-[#0F5C5B] dark:text-[#4AD2C5]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#22D3EE] shrink-0" />
                   <span>
-                    Eddie is searching JSearch with your filters and scoring roles
-                    against your Master Profile…
+                    {generatingJobId
+                      ? 'Eddie is tailoring your CV and write-ups for your best matches…'
+                      : 'Eddie is searching for all your roles and scoring what he finds against your Master Profile…'}
                   </span>
                 </div>
               ) : (
@@ -762,6 +844,8 @@ export default function App() {
               isSavingPack={isSavingPack}
               packError={packError}
               packNotice={packNotice}
+              onRescore={() => void handleRescore()}
+              isRescoring={isSearching}
             />
           )}
 
@@ -769,7 +853,9 @@ export default function App() {
             <SecondLookView
               jobs={secondLookJobs}
               onMarkAppliedManually={handleMarkAppliedManually}
-              onTailor={(jobId) => void handleGeneratePack(jobId, {})}
+              onTailor={(jobId) =>
+                void handleGeneratePack(jobId, { includeCoverLetter: true })
+              }
               generatingJobId={generatingJobId}
               packError={packError}
             />
