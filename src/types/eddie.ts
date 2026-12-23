@@ -2,7 +2,10 @@ export type ScreenId =
   | 'master-profile'
   | 'work-preferences'
   | 'applications'
-  | 'second-look';
+  | 'second-look'
+  | 'portfolio'
+  | 'presence'
+  | 'journey';
 
 export type ProfileThemeId =
   | 'basics'
@@ -251,6 +254,112 @@ export interface SecondLookJob {
   jobSummary: string;
   applyUrl: string;
   appliedManually?: boolean;
+}
+
+export type SiteAudience = 'recruiters' | 'clients' | 'both';
+
+export interface PortfolioAnswers {
+  audience: SiteAudience;
+  vibe: string;
+  projectIds: string[];
+  colors: string;
+  fonts: string;
+  referenceSites: string;
+  leaveOut: string;
+}
+
+export interface PortfolioBrief {
+  answers: PortfolioAnswers | null;
+  content: string;
+  notes: string[];
+  generatedAt: number | null;
+}
+
+export type PresenceKind = 'github' | 'site' | 'paste';
+
+export interface PresenceFix {
+  suggestion: string;
+  extras: string[];
+  tip: string;
+  notes: string[];
+  generatedAt: number;
+}
+
+export interface PresenceIssue {
+  problem: string;
+  quickFix: string;
+  canDraft: boolean;
+  draftKind: string;
+  draftTarget: string;
+  draft: PresenceFix | null;
+}
+
+export interface PresenceReview {
+  summary: string;
+  matches: string[];
+  gaps: string[];
+  issues: PresenceIssue[];
+  fixes: string[];
+  facts: string[];
+  notes: string[];
+}
+
+export interface PresenceSource {
+  key: string;
+  kind: PresenceKind;
+  label: string;
+  target: string;
+  pastedText: string;
+  inProfile: boolean;
+  review: PresenceReview | null;
+  checkedAt: number | null;
+}
+
+export type CheckInFrequency = 'day' | 'week' | 'two-weeks' | 'off';
+
+export interface JourneyNoteInput {
+  date: string;
+  text: string;
+  tag: string;
+}
+
+export interface JourneyNote extends JourneyNoteInput {
+  id: number;
+  fromCheckIn: boolean;
+  createdAt: number;
+}
+
+export interface JourneyRecord {
+  at: number;
+  kind: 'search' | 'pack' | 'presence' | 'portfolio';
+  text: string;
+}
+
+export interface GithubSnapshot {
+  username: string;
+  facts: string[];
+  checkedAt: number;
+}
+
+export interface Roadmap {
+  summary: string;
+  steps: { title: string; why: string; basedOn: string }[];
+  notes: string[];
+  generatedAt: number;
+}
+
+export interface CheckInStatus {
+  frequency: CheckInFrequency;
+  due: boolean;
+  nextAt: number | null;
+}
+
+export interface Journey {
+  notes: JourneyNote[];
+  records: JourneyRecord[];
+  github: GithubSnapshot | null;
+  roadmap: Roadmap | null;
+  checkIn: CheckInStatus;
 }
 
 export interface CvParseDiff {

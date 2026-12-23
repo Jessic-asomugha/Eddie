@@ -6,6 +6,16 @@ import {
   JobSearchResponse,
   MasterProfile,
   PackRequestOptions,
+  PortfolioAnswers,
+  PortfolioBrief,
+  PresenceSource,
+  CheckInFrequency,
+  CheckInStatus,
+  GithubSnapshot,
+  Journey,
+  JourneyNote,
+  JourneyNoteInput,
+  Roadmap,
   WorkPreferences,
 } from '../types/eddie';
 
@@ -173,6 +183,123 @@ export function saveApplicationPack(
   return request(
     `/api/jobs/${encodeURIComponent(jobId)}/pack`,
     { method: 'PUT', body: JSON.stringify(pack) },
+    token
+  );
+}
+
+export function loadPortfolio(token: string): Promise<PortfolioBrief> {
+  return request('/api/portfolio', {}, token);
+}
+
+export function savePortfolioAnswers(
+  token: string,
+  answers: PortfolioAnswers
+): Promise<PortfolioBrief> {
+  return request(
+    '/api/portfolio/answers',
+    { method: 'PUT', body: JSON.stringify(answers) },
+    token
+  );
+}
+
+export function generatePortfolioContext(
+  token: string,
+  regenerate: boolean
+): Promise<PortfolioBrief> {
+  return request(
+    '/api/portfolio/context',
+    { method: 'POST', body: JSON.stringify({ regenerate }) },
+    token
+  );
+}
+
+export function loadPresence(token: string): Promise<{ sources: PresenceSource[] }> {
+  return request('/api/presence', {}, token);
+}
+
+export function checkPresence(
+  token: string,
+  check: { key: string; label?: string; text?: string }
+): Promise<PresenceSource> {
+  return request(
+    '/api/presence/check',
+    { method: 'POST', body: JSON.stringify(check) },
+    token
+  );
+}
+
+export function utcOffsetMinutes(): number {
+  return -new Date().getTimezoneOffset();
+}
+
+export function loadJourney(token: string): Promise<Journey> {
+  return request(`/api/journey?utcOffset=${utcOffsetMinutes()}`, {}, token);
+}
+
+export function saveJourneyNote(
+  token: string,
+  note: JourneyNoteInput,
+  id?: number
+): Promise<{ notes: JourneyNote[] }> {
+  return request(
+    id === undefined ? '/api/journey/notes' : `/api/journey/notes/${id}`,
+    { method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(note) },
+    token
+  );
+}
+
+export function deleteJourneyNote(token: string, id: number): Promise<{ notes: JourneyNote[] }> {
+  return request(`/api/journey/notes/${id}`, { method: 'DELETE' }, token);
+}
+
+export function loadCheckIn(token: string): Promise<CheckInStatus> {
+  return request(`/api/journey/check-in?utcOffset=${utcOffsetMinutes()}`, {}, token);
+}
+
+export function setCheckInFrequency(
+  token: string,
+  frequency: CheckInFrequency
+): Promise<CheckInStatus> {
+  return request(
+    '/api/journey/check-in',
+    { method: 'PUT', body: JSON.stringify({ frequency, utcOffset: utcOffsetMinutes() }) },
+    token
+  );
+}
+
+export function answerCheckIn(
+  token: string,
+  action: 'note' | 'skip' | 'snooze',
+  text = ''
+): Promise<CheckInStatus> {
+  return request(
+    '/api/journey/check-in',
+    { method: 'POST', body: JSON.stringify({ action, text, utcOffset: utcOffsetMinutes() }) },
+    token
+  );
+}
+
+export function refreshJourneyGithub(token: string): Promise<GithubSnapshot> {
+  return request('/api/journey/github', { method: 'POST' }, token);
+}
+
+export function suggestNextSteps(token: string, regenerate = false): Promise<Roadmap> {
+  return request(
+    '/api/journey/roadmap',
+    { method: 'POST', body: JSON.stringify({ regenerate }) },
+    token
+  );
+}
+
+export function fixPresenceIssue(
+  token: string,
+  key: string,
+  issue: number,
+  regenerate = false
+): Promise<PresenceSource> {
+  return request(
+    '/api/presence/fix',
+    { method: 'POST', body: JSON.stringify({ key, issue, regenerate }) },
     token
   );
 }

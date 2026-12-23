@@ -129,6 +129,30 @@ Friendly errors are returned when the key is missing, Gemini is rate-limited, th
 - `GET /api/jobs/{job_id}/cv.pdf` and `GET /api/jobs/{job_id}/cover-letter.pdf` download saved PDFs.
 - The UI exposes the job link and saved PDFs; it does not send applications.
 
+## Version 2, phase 1: Portfolio
+
+- The Portfolio screen prepares `context.md`, a brief that any builder (an AI tool or a person) can use to make the user's personal site. Eddie does not build the site.
+- `GET /api/portfolio` returns the saved answers and file, `PUT /api/portfolio/answers` saves the answers, and `POST /api/portfolio/context` makes the file with one Gemini call. The saved file is returned without a new call unless the request sends `{"regenerate": true}`.
+- Gemini writes the purpose, design direction, page plan and about text. Skills, work, education and featured projects are copied from the profile by `portfolio.py`.
+- Name, email, phone, address, photo and personal links are placeholders such as `[FULL_NAME]`. They are removed from the profile before it goes to Gemini and checked again in the finished file. Links to featured projects are kept.
+
+## Version 2, phase 2: Presence Check
+
+- The Presence Check screen reviews the public profiles linked in the Master Profile and says how well each tells the profile's story, with an ordered list of fixes. Nothing is checked until the user taps Check, and each tap is one Gemini call.
+- GitHub is read from the public GitHub API: profile, public repositories, languages, recent activity, and whether the six most recently updated repositories have a README. Without `GITHUB_TOKEN` GitHub allows about 60 requests an hour, roughly six checks.
+- Other links are fetched by `safe_fetch.py`: http and https on ports 80 and 443 only, every address checked to be public before connecting (also after redirects, and the connection goes to the checked address), 8 seconds per step and 15 in all, 1.5 MB at most, no cookies, and a friendly message for pages that need a login or block automated visits.
+- LinkedIn, Instagram, Facebook, X, TikTok and Threads are not fetched. The user pastes a bio and a few posts, and only that text is reviewed. Any other profile can be pasted under a label of the user's choice.
+- Each problem in a review comes with any quick fix filled in during the same call (for example topics for a repository). Problems that need real writing, such as a bio or a repository description, get a Fix link: tapping it makes one Gemini call that writes the text from the Master Profile and what Eddie saw, and saves it with the review. Try again rewrites it. Numbers or links in a fix that Eddie did not see are flagged.
+- What Eddie looked at is worked out by code and saved with each review, so the review can be checked against it. Numbers or links in the review that Eddie did not see are flagged.
+- `GET /api/presence` lists the sources with their saved reviews; `POST /api/presence/check` with `{"key": ...}` checks one (paste sources also send `text`; a new one sends `"key": "paste:new"` and a `label`).
+
+## Version 2, phase 3: Digital Journey
+
+- The Digital Journey screen shows the user's trail in three parts. Where you've been comes from the Master Profile plus a GitHub snapshot that is only refreshed when the user taps Refresh. What you've done about it shows the user's own notes (date, text, optional tag; edit and delete) and Eddie's records: searches run, application packs prepared, Presence Checks and the portfolio brief. Where you're headed shows the Direction section of the profile.
+- Suggest next steps makes one Gemini call that compares the recorded trail with the direction and proposes three to five steps, each naming what it builds on. The roadmap is saved and only rebuilt on Regenerate. Numbers or links in it that are not in the trail are flagged.
+- Check-ins: end of day (6 pm), end of week (Friday 6 pm), every two weeks, or off. When the app is opened after that point it shows a small prompt with a quick note box, Later (asks again in 3 hours) and Skip. Times use the browser's time zone. There are no push notifications, emails or background jobs.
+- Marking a job as applied is only kept in the browser for now, so it is not part of the trail yet.
+
 Run backend tests from the project root:
 
 ```powershell

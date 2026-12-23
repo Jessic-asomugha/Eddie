@@ -27,6 +27,18 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
     title: 'Second Look',
     subtitle: 'Jobs Eddie held back with a short reason — override any anytime.',
   },
+  portfolio: {
+    title: 'Portfolio',
+    subtitle: 'A brief any builder can use to make your personal site.',
+  },
+  journey: {
+    title: 'Digital Journey',
+    subtitle: 'Where you have been, what you have done about it, and where you are headed.',
+  },
+  presence: {
+    title: 'Presence Check',
+    subtitle: 'How well your public profiles tell the story in your Master Profile.',
+  },
 };
 
 export const TopBar: React.FC<TopBarProps> = ({

@@ -38,6 +38,10 @@ import { MasterProfileView } from './components/MasterProfileView';
 import { WorkPreferencesView } from './components/WorkPreferencesView';
 import { ApplicationsView } from './components/ApplicationsView';
 import { SecondLookView } from './components/SecondLookView';
+import { PortfolioView } from './components/PortfolioView';
+import { PresenceView } from './components/PresenceView';
+import { JourneyView } from './components/JourneyView';
+import { CheckInPrompt } from './components/CheckInPrompt';
 import { AuthView } from './components/AuthView';
 
 /** Each pack is a Gemini call, so Eddie prepares only the best few by himself. */
@@ -812,6 +816,13 @@ export default function App() {
         )}
 
         <main className="flex-1">
+          {workspaceReady && activeScreen !== 'journey' && (
+            <CheckInPrompt
+              authToken={authToken}
+              onOpenJourney={() => setActiveScreen('journey')}
+            />
+          )}
+
           {activeScreen === 'master-profile' && (
             <MasterProfileView
               profile={profile}
@@ -858,6 +869,28 @@ export default function App() {
               }
               generatingJobId={generatingJobId}
               packError={packError}
+            />
+          )}
+
+          {activeScreen === 'portfolio' && (
+            <PortfolioView
+              authToken={authToken}
+              projects={profile.onlinePresence.projects}
+            />
+          )}
+
+          {activeScreen === 'journey' && (
+            <JourneyView
+              authToken={authToken}
+              profile={profile}
+              onGoToProfile={() => setActiveScreen('master-profile')}
+            />
+          )}
+
+          {activeScreen === 'presence' && (
+            <PresenceView
+              authToken={authToken}
+              onGoToProfile={() => setActiveScreen('master-profile')}
             />
           )}
         </main>

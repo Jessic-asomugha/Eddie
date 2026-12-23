@@ -84,6 +84,12 @@ def _ungrounded_bits(text: str, numbers: set[str], urls: set[str]) -> list[str]:
     return bits
 
 
+def ungrounded_bits(text: str, profile: MasterProfile, also_known: str = "") -> list[str]:
+    """Numbers and links in the text that neither the profile nor also_known contains."""
+    known = f"{_profile_text(profile)}\n{also_known}"
+    return _ungrounded_bits(text, _numbers(known), _urls(known))
+
+
 def check_pack_grounding(
     pack: ApplicationPack,
     profile: MasterProfile,

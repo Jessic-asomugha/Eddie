@@ -86,6 +86,62 @@ class ApplicationPackRecord(Base):
     review_notes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
 
+class PortfolioBrief(Base):
+    __tablename__ = "portfolio_briefs"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    answers: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    generated_at: Mapped[int | None] = mapped_column(nullable=True)
+
+
+class PresenceCheck(Base):
+    __tablename__ = "presence_checks"
+    __table_args__ = (
+        UniqueConstraint("user_id", "source_key", name="uq_user_presence_source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    source_key: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20))
+    label: Mapped[str] = mapped_column(String(200))
+    target: Mapped[str] = mapped_column(Text, default="")
+    pasted_text: Mapped[str] = mapped_column(Text, default="")
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)
+    # What Eddie saw, kept so a Fix can be written without fetching again.
+    evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checked_at: Mapped[int] = mapped_column()
+
+
+class JourneyNoteRecord(Base):
+    __tablename__ = "journey_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    noted_on: Mapped[str] = mapped_column(String(10))
+    text: Mapped[str] = mapped_column(Text)
+    tag: Mapped[str] = mapped_column(String(40), default="")
+    from_check_in: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[int] = mapped_column()
+
+
+class JourneyState(Base):
+    __tablename__ = "journey_state"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    check_in: Mapped[str] = mapped_column(String(20), default="off")
+    check_in_anchor: Mapped[int] = mapped_column()
+    snooze_until: Mapped[int | None] = mapped_column(nullable=True)
+    github: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    roadmap: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
 class PackUsage(Base):
     __tablename__ = "pack_usage"
 

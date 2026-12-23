@@ -178,3 +178,40 @@ Fix direction:
 - Show the score next to the reason on the cards in Applications.
 - Jobs already scored under the old prompt keep their old results, because scoring only runs on unscored jobs. Add a simple way to re-score the jobs that have no pack yet (for example a "Re-score" button on the Applications screen, or an endpoint behind it) and keep jobs with a pack as they are.
 - Update the tests: the cut-off comes from the setting, a job at the new borderline goes to Applications, and the prompt no longer contains "conservative".
+
+## Version 2: portfolio help and digital journey (paste at the end of the file)
+
+Build ONE phase at a time. Start with item 26 only. When it is done, stop, say how to test it, and wait for the user to confirm before starting the next. Version 1 behavior must not change. The sidebar already has greyed "coming soon" entries; turn them into real screens as each phase lands.
+
+Rules for all three phases:
+- Everything is grounded in what the user gave Eddie: the master profile, her notes, and her public links. Eddie never invents projects, results, skills, followers, dates or links, and is honest in reviews, not flattering.
+- No background monitoring. Nothing runs unless the user taps or opens the screen. No emails, no reading inboxes, no logging into any account.
+- Fetching a user-supplied link from the backend must be safe: only http and https, block private and internal addresses, short timeout, size cap, no cookies, and a friendly message when a page is blocked or needs a login.
+- Same logging rules as item 22, free-tier limits in mind, one call per tap, and results saved so they are not regenerated unless the user asks.
+- Use the existing look of the app. New screens use labeled fields and saved text, not bare input boxes (see the profile editing section).
+
+**26. Version 2, phase 1: Portfolio, the personal site build.**
+A "Portfolio" screen where Eddie prepares a brief, a `context.md`, that any builder (Gemini, Claude Code, or a person) can use to build the user's personal site. Eddie does not build the site.
+Flow:
+- A few quick questions first, saved with the user: who the site is for (recruiters, clients, or both), the vibe they want, up to three projects from their profile to feature, any colors, fonts or reference sites, and anything to leave out.
+- One tap generates `context.md` from the master profile plus those answers, with one Gemini call, saved so it is not regenerated unless the user asks. Show it as readable text with Copy and Download buttons, and a Regenerate button.
+- Personal details are placeholders, not real values: name, email, phone, address, photo and personal links appear as clearly marked placeholders (for example `[FULL_NAME]`, `[EMAIL]`, `[PHONE]`, `[ADDRESS]`, `[PROFILE_PHOTO]`) so the user fills them in after the site is built.
+- Contents of the file: purpose and audience, design direction, suggested pages and sections, the about text written in the user's voice, skills, work experience, education, featured projects with their live links and descriptions, the contact section with placeholders, simple technical suggestions (plain HTML, CSS and JavaScript, or React), and rules for the builder, including never to invent content and to leave placeholders untouched.
+- Keep it short and useful, not a long document. Add tests for the generation, the placeholders, and the saved answers.
+
+**27. Version 2, phase 2: Presence Check, strengthening existing profiles.**
+A "Presence Check" screen that reviews the public profiles the user already has, using the links in the master profile (GitHub, portfolio site, other links), and gives an honest overview of how well each one matches the story in the profile, with concrete fixes.
+Start with the easy sources:
+- GitHub: read public data from the GitHub API (profile, public repos, languages, README presence, recent activity). It works without a token at a low rate limit; accept an optional `GITHUB_TOKEN` setting to raise it.
+- Personal or portfolio site: fetch the page text and review it. This also covers the finished site from item 26, so the user can ask Eddie whether it tells the story the profile says it should.
+- Closed sources such as Instagram and LinkedIn are later. For now, offer a paste-in box where the user pastes a bio and a few recent posts, and review that text only.
+Output for each link, saved and shown as formatted text: what matches the profile, what is missing or weak, and a short ordered list of fixes (for example pin these repos, rewrite this bio line, add a README to this project). Re-run only on tap. Add tests with mocked GitHub and page responses, including blocked pages and rate limits.
+
+**28. Version 2, phase 3: Digital Journey, with check-ins.**
+A "Digital Journey" screen that shows the user's trail on one page in three parts: where you have been, what you have done about it, and where you are headed. It is an add-on, not a monitoring agent, built only from what the user gives Eddie.
+- Where you have been: from the profile (work, projects, education) and a GitHub snapshot the user refreshes with a button, never in the background.
+- What you have done about it: notes the user adds by hand (date, short text, optional tag; edit and delete), plus Eddie's own records such as searches run and application packs built. If a simple way to mark a job as applied exists by then, include it.
+- Where you are headed: from the Direction section of the profile (learning and aspirations), with an on-tap "suggest next steps" that compares the trail with the direction and proposes a short roadmap, grounded in what is recorded, never inventing progress.
+- Check-ins: the user picks end of day, end of week, every two weeks, or off. Eddie shows a gentle in-app prompt asking for a quick update the next time the app is opened after that point, with a quick note box and a Skip or snooze option. No push notifications, no emails, no background jobs.
+- Not in this phase: reading email or any private source. That stays on the maybe-later list.
+Add tests for notes, check-in timing, and the roadmap prompt staying grounded.

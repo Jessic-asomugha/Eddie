@@ -5,6 +5,7 @@ import {
   BriefcaseBusiness,
   Eye,
   FolderKanban,
+  ScanSearch,
   Compass,
   PanelLeftClose,
   PanelLeftOpen,
@@ -84,11 +85,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: Eye,
       count: secondLookCount,
     },
-  ];
-
-  const comingSoonItems = [
-    { label: 'Portfolio', icon: FolderKanban },
-    { label: 'Digital Journey', icon: Compass },
+    {
+      id: 'portfolio',
+      label: 'Portfolio',
+      icon: FolderKanban,
+    },
+    {
+      id: 'presence',
+      label: 'Presence Check',
+      icon: ScanSearch,
+    },
+    {
+      id: 'journey',
+      label: 'Digital Journey',
+      icon: Compass,
+    },
   ];
 
   const handleNavClick = (id: ScreenId) => {
@@ -207,43 +218,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               );
             })}
           </nav>
-
-          {/* Divider */}
-          <div className="my-4 mx-3 border-t border-[#E4E0D5] dark:border-[#243030]" />
-
-          {/* Coming Soon Nav Items */}
-          <div className="px-2.5 space-y-1">
-            {!isCompact && (
-              <p className="px-3 pb-1 text-[11px] font-medium tracking-wide text-[#7D8A8A] dark:text-[#6D7D7D]">
-                Later versions
-              </p>
-            )}
-            {comingSoonItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.label}
-                  aria-disabled="true"
-                  title={isCompact ? `${item.label} (coming soon)` : undefined}
-                  className={`w-full flex items-center ${
-                    isCompact ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2.5'
-                  } rounded-xl text-sm text-[#8F9B9B] dark:text-[#5F6F6F] cursor-not-allowed opacity-75`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Icon className="w-[18px] h-[18px] shrink-0" />
-                    {!isCompact && (
-                      <span className="truncate whitespace-nowrap">{item.label}</span>
-                    )}
-                  </div>
-                  {!isCompact && (
-                    <span className="text-[11px] whitespace-nowrap shrink-0 text-[#8F9B9B] dark:text-[#5F6F6F]">
-                      Coming soon
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
         </div>
 
         {/* Footer: Theme Toggle + User Profile */}

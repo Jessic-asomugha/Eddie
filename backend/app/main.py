@@ -34,7 +34,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from .cv_merge import merge_cv_extraction
 from .database import SessionLocal, engine
-from .grounding import check_cover_letter_grounding, check_pack_grounding
+from .grounding import check_cover_letter_grounding, check_pack_grounding, ungrounded_bits
 from .job_search import (
     JobSearchError,
     fetch_job_description,
@@ -49,6 +49,10 @@ from .model_calls import (
     ModelCallError,
     create_application_pack,
     create_cover_letter,
+    create_portfolio_draft,
+    create_presence_review,
+    create_presence_fix,
+    create_journey_roadmap,
     extract_cv_profile,
     score_job_fit,
 )
@@ -56,12 +60,36 @@ from .models import (
     ApplicationPackRecord,
     JobRecord,
     PackUsage,
+    PortfolioBrief,
+    PresenceCheck,
+    JourneyNoteRecord,
+    JourneyState,
     SearchUsage,
     User,
     UserPreferences,
     UserProfile,
 )
 from .pdfs import create_cover_letter_pdf, create_cv_pdf
+from .portfolio import build_context, has_enough_to_go_on
+from .presence import (
+    Source,
+    SourceError,
+    github_evidence,
+    github_username,
+    paste_key,
+    pasted_evidence,
+    profile_sources,
+    site_evidence,
+)
+from .safe_fetch import PageFetchError
+from .journey import (
+    SNOOZE_SECONDS,
+    check_in_due,
+    eddie_records,
+    local_date,
+    next_check_in,
+    trail_for_prompt,
+)
 from .rate_limit import auth_ip_limiter, failed_login_limiter
 from .tailoring import application_email, build_pack
 from .schemas import (
@@ -73,6 +101,26 @@ from .schemas import (
     LoginRequest,
     MasterProfile,
     PackGenerateRequest,
+    PortfolioAnswers,
+    PortfolioGenerateRequest,
+    PortfolioResponse,
+    PresenceCheckRequest,
+    PresenceFix,
+    PresenceFixRequest,
+    PresenceIssueFound,
+    CheckInAnswer,
+    CheckInSetting,
+    CheckInStatus,
+    GithubSnapshot,
+    JourneyNote,
+    JourneyNoteInput,
+    JourneyNotes,
+    JourneyResponse,
+    Roadmap,
+    RoadmapRequest,
+    PresenceResponse,
+    PresenceResult,
+    PresenceSource,
     RegisterRequest,
     ScoredJob,
     StoredJob,
@@ -1053,6 +1101,411 @@ def download_cover_letter_pdf(
             )
         },
     )
+
+
+def _portfolio_response(record: PortfolioBrief | None) -> PortfolioResponse:
+    if record is None:
+        return PortfolioResponse()
+    return PortfolioResponse(
+        answers=PortfolioAnswers.model_validate(record.answers),
+        content=record.content,
+        notes=record.notes,
+        generatedAt=record.generated_at,
+    )
+
+
+@app.get("/api/portfolio", response_model=PortfolioResponse)
+def read_portfolio(user: CurrentUser, db: DatabaseSession) -> PortfolioResponse:
+    return _portfolio_response(db.get(PortfolioBrief, user.id))
+
+
+@app.put("/api/portfolio/answers", response_model=PortfolioResponse)
+def save_portfolio_answers(
+    payload: PortfolioAnswers,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> PortfolioResponse:
+    answers = payload.model_dump(mode="json")
+    record = db.get(PortfolioBrief, user.id)
+    if record is None:
+        record = PortfolioBrief(user_id=user.id, answers=answers, content="", notes=[])
+        db.add(record)
+    else:
+        record.answers = answers
+    db.commit()
+    return _portfolio_response(record)
+
+
+@app.post("/api/portfolio/context", response_model=PortfolioResponse)
+def generate_portfolio_context(
+    payload: PortfolioGenerateRequest,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> PortfolioResponse:
+    record = db.get(PortfolioBrief, user.id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Answer the questions about your site first.",
+        )
+    if record.content and not payload.regenerate:
+        return _portfolio_response(record)
+
+    profile = MasterProfile.model_validate(user.profile.data)
+    if not has_enough_to_go_on(profile):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Add a bio, skills, work or projects to your Master Profile first, "
+            "so Eddie has something true to write from.",
+        )
+    answers = PortfolioAnswers.model_validate(record.answers)
+    try:
+        draft = create_portfolio_draft(profile, answers)
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    record.content, record.notes = build_context(profile, answers, draft)
+    record.generated_at = int(time.time())
+    db.commit()
+    return _portfolio_response(record)
+
+
+def _presence_view(source: Source, record: PresenceCheck | None, in_profile: bool) -> PresenceSource:
+    return PresenceSource(
+        key=source.key,
+        kind=source.kind,
+        label=source.label,
+        target=source.target,
+        pastedText=record.pasted_text if record else "",
+        inProfile=in_profile,
+        review=PresenceResult.model_validate(record.result) if record else None,
+        checkedAt=record.checked_at if record else None,
+    )
+
+
+def _source_of(record: PresenceCheck) -> Source:
+    return Source(record.source_key, record.kind, record.label, record.target)
+
+
+@app.get("/api/presence", response_model=PresenceResponse)
+def read_presence(user: CurrentUser, db: DatabaseSession) -> PresenceResponse:
+    profile = MasterProfile.model_validate(user.profile.data)
+    records = {
+        record.source_key: record
+        for record in db.scalars(select(PresenceCheck).where(PresenceCheck.user_id == user.id))
+    }
+    views = [
+        _presence_view(source, records.pop(source.key, None), True)
+        for source in profile_sources(profile)
+    ]
+    # Pasted text stays reviewable after its link leaves the profile; the
+    # profile no longer says what other sources should be checked.
+    views += [
+        _presence_view(_source_of(record), record, False)
+        for record in records.values()
+        if record.kind == "paste"
+    ]
+    return PresenceResponse(sources=views)
+
+
+@app.post("/api/presence/check", response_model=PresenceSource)
+def check_presence(
+    payload: PresenceCheckRequest,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> PresenceSource:
+    profile = MasterProfile.model_validate(user.profile.data)
+    sources = {source.key: source for source in profile_sources(profile)}
+    key = payload.key
+    if key == "paste:new":
+        label = " ".join(payload.label.split())
+        if not label:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Say where the text comes from, for example Instagram.",
+            )
+        key = paste_key(label)
+        source = sources.get(key) or Source(key, "paste", label, "")
+    else:
+        source = sources.get(key)
+    record = db.scalar(
+        select(PresenceCheck).where(
+            PresenceCheck.user_id == user.id, PresenceCheck.source_key == key
+        )
+    )
+    if source is None and record is not None and record.kind == "paste":
+        source = _source_of(record)
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This link is no longer in your Master Profile.",
+        )
+
+    pasted = ""
+    try:
+        if source.kind == "github":
+            evidence = github_evidence(github_username(source.target) or "")
+        elif source.kind == "site":
+            evidence = site_evidence(source.target)
+        else:
+            pasted = payload.text.strip() or (record.pasted_text if record else "")
+            if len(pasted.split()) < 5:
+                raise SourceError(
+                    f"Paste your {source.label} bio and a few recent posts first."
+                )
+            evidence = pasted_evidence(source.label, pasted)
+    except (SourceError, PageFetchError) as exc:
+        log.info("Presence check of %s for user %s stopped: %s", source.kind, user.id, exc)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    try:
+        review = create_presence_review(profile, source.label, source.kind, evidence.details)
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    written = "\n".join([
+        review.summary, *review.matches, *review.fixes,
+        *(f"{issue.problem} {issue.quickFix}" for issue in review.issues),
+    ])
+    bits = ungrounded_bits(written, profile, evidence.details)
+    notes = (
+        [f"Check the review: it mentions {', '.join(bits)}, which Eddie did not see "
+         "in your profile or in what he looked at."]
+        if bits else []
+    )
+    result = PresenceResult(**review.model_dump(), facts=evidence.facts, notes=notes)
+    if record is None:
+        record = PresenceCheck(user_id=user.id, source_key=key)
+        db.add(record)
+    record.kind, record.label, record.target = source.kind, source.label, source.target
+    record.pasted_text = pasted
+    record.result = result.model_dump(mode="json")
+    record.evidence = evidence.details
+    record.checked_at = int(time.time())
+    db.commit()
+    return _presence_view(source, record, source.key in sources)
+
+
+@app.post("/api/presence/fix", response_model=PresenceSource)
+def fix_presence_issue(
+    payload: PresenceFixRequest,
+    user: CurrentUser,
+    db: DatabaseSession,
+) -> PresenceSource:
+    record = db.scalar(
+        select(PresenceCheck).where(
+            PresenceCheck.user_id == user.id, PresenceCheck.source_key == payload.key
+        )
+    )
+    result = PresenceResult.model_validate(record.result) if record else None
+    if result is None or payload.issue >= len(result.issues):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="That problem was not found. Check the profile again.",
+        )
+    profile = MasterProfile.model_validate(user.profile.data)
+    in_profile = payload.key in {source.key for source in profile_sources(profile)}
+    issue = result.issues[payload.issue]
+    if issue.draft and not payload.regenerate:
+        return _presence_view(_source_of(record), record, in_profile)
+    if not issue.canDraft:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Eddie has no text to write for this one. Its quick fix is shown with it.",
+        )
+    evidence = record.evidence or (
+        pasted_evidence(record.label, record.pasted_text).details if record.pasted_text else ""
+    )
+    if not evidence:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Check this profile again first, so Eddie has fresh details to write from.",
+        )
+    try:
+        draft = create_presence_fix(
+            profile, record.label, record.kind, PresenceIssueFound(**issue.model_dump(exclude={"draft"})),
+            evidence,
+        )
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    bits = ungrounded_bits(" ".join([draft.suggestion, *draft.extras, draft.tip]), profile, evidence)
+    notes = (
+        [f"Check this before you use it: it mentions {', '.join(bits)}, which Eddie did not see "
+         "in your profile or in what he looked at."]
+        if bits else []
+    )
+    issue.draft = PresenceFix(**draft.model_dump(), notes=notes, generatedAt=int(time.time()))
+    record.result = result.model_dump(mode="json")
+    db.commit()
+    log.info("Presence fix written for user %s, %s issue %d", user.id, record.kind, payload.issue)
+    return _presence_view(_source_of(record), record, in_profile)
+
+
+def _journey_state(db: Session, user_id: str) -> JourneyState:
+    state = db.get(JourneyState, user_id)
+    if state is None:
+        state = JourneyState(user_id=user_id, check_in="off", check_in_anchor=int(time.time()))
+        db.add(state)
+        db.flush()
+    return state
+
+
+def _check_in_status(state: JourneyState, utc_offset: int) -> CheckInStatus:
+    now = int(time.time())
+    return CheckInStatus(
+        frequency=state.check_in,
+        due=check_in_due(state.check_in, state.check_in_anchor, state.snooze_until, now, utc_offset),
+        nextAt=next_check_in(state.check_in, state.check_in_anchor, utc_offset),
+    )
+
+
+def _journey_notes(db: Session, user_id: str) -> list[JourneyNote]:
+    records = db.scalars(
+        select(JourneyNoteRecord)
+        .where(JourneyNoteRecord.user_id == user_id)
+        .order_by(JourneyNoteRecord.noted_on.desc(), JourneyNoteRecord.id.desc())
+    )
+    return [
+        JourneyNote(id=record.id, date=record.noted_on, text=record.text, tag=record.tag,
+                    fromCheckIn=record.from_check_in, createdAt=record.created_at)
+        for record in records
+    ]
+
+
+def _owned_note(db: Session, user_id: str, note_id: int) -> JourneyNoteRecord:
+    record = db.get(JourneyNoteRecord, note_id)
+    if record is None or record.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That note was not found.")
+    return record
+
+
+@app.get("/api/journey", response_model=JourneyResponse)
+def read_journey(user: CurrentUser, db: DatabaseSession, utcOffset: int = 0) -> JourneyResponse:
+    state = _journey_state(db, user.id)
+    db.commit()
+    return JourneyResponse(
+        notes=_journey_notes(db, user.id),
+        records=eddie_records(db, user.id),
+        github=GithubSnapshot.model_validate(state.github) if state.github else None,
+        roadmap=Roadmap.model_validate(state.roadmap) if state.roadmap else None,
+        checkIn=_check_in_status(state, utcOffset),
+    )
+
+
+@app.post("/api/journey/notes", response_model=JourneyNotes)
+def add_journey_note(payload: JourneyNoteInput, user: CurrentUser, db: DatabaseSession) -> JourneyNotes:
+    db.add(JourneyNoteRecord(user_id=user.id, noted_on=payload.date, text=payload.text,
+                             tag=payload.tag, from_check_in=False, created_at=int(time.time())))
+    db.commit()
+    return JourneyNotes(notes=_journey_notes(db, user.id))
+
+
+@app.put("/api/journey/notes/{note_id}", response_model=JourneyNotes)
+def edit_journey_note(
+    note_id: int, payload: JourneyNoteInput, user: CurrentUser, db: DatabaseSession
+) -> JourneyNotes:
+    record = _owned_note(db, user.id, note_id)
+    record.noted_on, record.text, record.tag = payload.date, payload.text, payload.tag
+    db.commit()
+    return JourneyNotes(notes=_journey_notes(db, user.id))
+
+
+@app.delete("/api/journey/notes/{note_id}", response_model=JourneyNotes)
+def delete_journey_note(note_id: int, user: CurrentUser, db: DatabaseSession) -> JourneyNotes:
+    db.delete(_owned_note(db, user.id, note_id))
+    db.commit()
+    return JourneyNotes(notes=_journey_notes(db, user.id))
+
+
+@app.get("/api/journey/check-in", response_model=CheckInStatus)
+def read_check_in(user: CurrentUser, db: DatabaseSession, utcOffset: int = 0) -> CheckInStatus:
+    state = _journey_state(db, user.id)
+    db.commit()
+    return _check_in_status(state, utcOffset)
+
+
+@app.put("/api/journey/check-in", response_model=CheckInStatus)
+def set_check_in(payload: CheckInSetting, user: CurrentUser, db: DatabaseSession) -> CheckInStatus:
+    state = _journey_state(db, user.id)
+    state.check_in = payload.frequency
+    state.check_in_anchor = int(time.time())
+    state.snooze_until = None
+    db.commit()
+    return _check_in_status(state, payload.utcOffset)
+
+
+@app.post("/api/journey/check-in", response_model=CheckInStatus)
+def answer_check_in(payload: CheckInAnswer, user: CurrentUser, db: DatabaseSession) -> CheckInStatus:
+    state = _journey_state(db, user.id)
+    now = int(time.time())
+    if payload.action == "snooze":
+        state.snooze_until = now + SNOOZE_SECONDS
+    else:
+        text = payload.text.strip()
+        if payload.action == "note":
+            if not text:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Write a few words, or tap Skip.",
+                )
+            db.add(JourneyNoteRecord(
+                user_id=user.id, noted_on=local_date(now, payload.utcOffset), text=text,
+                tag="check-in", from_check_in=True, created_at=now,
+            ))
+        state.check_in_anchor = now
+        state.snooze_until = None
+    db.commit()
+    log.info("Check-in for user %s: %s", user.id, payload.action)
+    return _check_in_status(state, payload.utcOffset)
+
+
+@app.post("/api/journey/github", response_model=GithubSnapshot)
+def refresh_journey_github(user: CurrentUser, db: DatabaseSession) -> GithubSnapshot:
+    profile = MasterProfile.model_validate(user.profile.data)
+    username = github_username(profile.onlinePresence.github)
+    if not username:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Add your GitHub link to your Master Profile first.",
+        )
+    try:
+        evidence = github_evidence(username)
+    except SourceError as exc:
+        log.info("GitHub snapshot for user %s stopped: %s", user.id, exc)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    snapshot = GithubSnapshot(username=username, facts=evidence.facts, checkedAt=int(time.time()))
+    state = _journey_state(db, user.id)
+    state.github = snapshot.model_dump(mode="json")
+    db.commit()
+    return snapshot
+
+
+@app.post("/api/journey/roadmap", response_model=Roadmap)
+def suggest_next_steps(payload: RoadmapRequest, user: CurrentUser, db: DatabaseSession) -> Roadmap:
+    state = _journey_state(db, user.id)
+    if state.roadmap and not payload.regenerate:
+        return Roadmap.model_validate(state.roadmap)
+    profile = MasterProfile.model_validate(user.profile.data)
+    if not (profile.direction.learning.strip() or profile.direction.aspirations.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Write what you're learning or where you're headed in your Master Profile first.",
+        )
+    github_facts = state.github["facts"] if state.github else []
+    trail = trail_for_prompt(profile, _journey_notes(db, user.id), eddie_records(db, user.id), github_facts)
+    try:
+        draft = create_journey_roadmap(trail)
+    except ModelCallError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    written = "\n".join([draft.summary, *(f"{s.title} {s.why} {s.basedOn}" for s in draft.steps)])
+    bits = ungrounded_bits(written, profile, trail)
+    notes = (
+        [f"Check these steps: they mention {', '.join(bits)}, which is not in your recorded trail."]
+        if bits else []
+    )
+    roadmap = Roadmap(**draft.model_dump(), notes=notes, generatedAt=int(time.time()))
+    state.roadmap = roadmap.model_dump(mode="json")
+    db.commit()
+    return roadmap
 
 
 def extract_pdf_text(pdf_bytes: bytes) -> str:

@@ -376,6 +376,220 @@ class JobFeedResponse(StrictModel):
     notice: str | None = None
 
 
+class PortfolioAnswers(StrictModel):
+    audience: Literal["recruiters", "clients", "both"]
+    vibe: str = Field(min_length=1, max_length=300)
+    projectIds: list[str] = Field(default_factory=list, max_length=3)
+    colors: str = Field(default="", max_length=300)
+    fonts: str = Field(default="", max_length=300)
+    referenceSites: str = Field(default="", max_length=600)
+    leaveOut: str = Field(default="", max_length=600)
+
+    @field_validator("vibe", "colors", "fonts", "referenceSites", "leaveOut", mode="before")
+    @classmethod
+    def tidy(cls, value: Any) -> Any:
+        return " ".join(value.split()) if isinstance(value, str) else value
+
+    @field_validator("projectIds")
+    @classmethod
+    def unique_projects(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
+
+
+class PortfolioPage(StrictModel):
+    name: str
+    sections: list[str]
+
+
+class PortfolioDraft(StrictModel):
+    """The parts of context.md that Gemini writes. Facts are added by code."""
+
+    purpose: str = Field(min_length=1)
+    designDirection: list[str]
+    pages: list[PortfolioPage]
+    about: str = Field(min_length=1)
+    leftOutSections: list[Literal["skills", "experience", "education"]] = Field(
+        default_factory=list
+    )
+    leftOutIds: list[str] = Field(default_factory=list)
+    leftOutSkills: list[str] = Field(default_factory=list)
+
+
+class PortfolioGenerateRequest(StrictModel):
+    regenerate: bool = False
+
+
+class PortfolioResponse(StrictModel):
+    answers: PortfolioAnswers | None = None
+    content: str = ""
+    notes: list[str] = Field(default_factory=list)
+    generatedAt: int | None = None
+
+
+class PresenceIssueFound(StrictModel):
+    """One problem found in a review, with any quick fix filled in already."""
+
+    problem: str = Field(min_length=1)
+    quickFix: str
+    canDraft: bool
+    draftKind: str
+    draftTarget: str
+
+
+class PresenceReview(StrictModel):
+    """What Gemini returns for one source."""
+
+    summary: str = Field(min_length=1)
+    matches: list[str]
+    issues: list[PresenceIssueFound]
+    fixes: list[str]
+
+
+class PresenceFixDraft(StrictModel):
+    """What Gemini returns when the user taps Fix on one problem."""
+
+    suggestion: str = Field(min_length=1)
+    extras: list[str]
+    tip: str
+
+
+class PresenceFix(PresenceFixDraft):
+    notes: list[str] = Field(default_factory=list)
+    generatedAt: int
+
+
+class PresenceIssue(PresenceIssueFound):
+    draft: PresenceFix | None = None
+
+
+class PresenceResult(StrictModel):
+    summary: str
+    matches: list[str]
+    # Reviews saved before problems came with fixes only have plain gaps.
+    gaps: list[str] = Field(default_factory=list)
+    issues: list[PresenceIssue] = Field(default_factory=list)
+    fixes: list[str]
+    facts: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class PresenceFixRequest(StrictModel):
+    key: str = Field(min_length=1, max_length=300)
+    issue: int = Field(ge=0)
+    regenerate: bool = False
+
+
+class PresenceCheckRequest(StrictModel):
+    key: str = Field(min_length=1, max_length=300)
+    label: str = Field(default="", max_length=60)
+    text: str = Field(default="", max_length=6_000)
+
+
+class PresenceSource(StrictModel):
+    key: str
+    kind: Literal["github", "site", "paste"]
+    label: str
+    target: str = ""
+    pastedText: str = ""
+    inProfile: bool = True
+    review: PresenceResult | None = None
+    checkedAt: int | None = None
+
+
+class PresenceResponse(StrictModel):
+    sources: list[PresenceSource]
+
+
+CheckInFrequency = Literal["day", "week", "two-weeks", "off"]
+
+
+class JourneyNoteInput(StrictModel):
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    text: str = Field(max_length=1_000)
+    tag: str = Field(default="", max_length=40)
+
+    @field_validator("text", "tag")
+    @classmethod
+    def tidy_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("text")
+    @classmethod
+    def needs_text(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Write a few words about what you did.")
+        return value
+
+
+class JourneyNote(JourneyNoteInput):
+    id: int
+    fromCheckIn: bool = False
+    createdAt: int
+
+
+class JourneyNotes(StrictModel):
+    notes: list[JourneyNote]
+
+
+class JourneyRecord(StrictModel):
+    at: int
+    kind: Literal["search", "pack", "presence", "portfolio"]
+    text: str
+
+
+class GithubSnapshot(StrictModel):
+    username: str
+    facts: list[str]
+    checkedAt: int
+
+
+class RoadmapStep(StrictModel):
+    title: str = Field(min_length=1)
+    why: str
+    basedOn: str
+
+
+class RoadmapDraft(StrictModel):
+    """What Gemini returns for "suggest next steps"."""
+
+    summary: str = Field(min_length=1)
+    steps: list[RoadmapStep]
+
+
+class Roadmap(RoadmapDraft):
+    notes: list[str] = Field(default_factory=list)
+    generatedAt: int
+
+
+class RoadmapRequest(StrictModel):
+    regenerate: bool = False
+
+
+class CheckInStatus(StrictModel):
+    frequency: CheckInFrequency
+    due: bool
+    nextAt: int | None
+
+
+class CheckInSetting(StrictModel):
+    frequency: CheckInFrequency
+    utcOffset: int = 0
+
+
+class CheckInAnswer(StrictModel):
+    action: Literal["note", "skip", "snooze"]
+    text: str = Field(default="", max_length=1_000)
+    utcOffset: int = 0
+
+
+class JourneyResponse(StrictModel):
+    notes: list[JourneyNote]
+    records: list[JourneyRecord]
+    github: GithubSnapshot | None
+    roadmap: Roadmap | None
+    checkIn: CheckInStatus
+
+
 def empty_profile(full_name: str, email: str) -> MasterProfile:
     return MasterProfile(
         fullName=full_name,
